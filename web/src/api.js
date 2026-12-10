@@ -1,7 +1,17 @@
 /**
  * API 客户端 — 统一 JSON 请求 + 401 处理。
+ * 所有业务 API 固定走 /api 前缀；页面路由不再与 API 共用路径。
  * 会话使用 cookie（httpOnly），fetch 默认携带同站 cookie。
  */
+
+export const API_PREFIX = '/api'
+
+/** 相对 API 路径统一加前缀；绝对 URL 原样返回。 */
+export function apiPath(path) {
+  if (/^https?:\/\//i.test(path)) return path
+  if (path === API_PREFIX || path.startsWith(`${API_PREFIX}/`)) return path
+  return `${API_PREFIX}${path.startsWith('/') ? path : `/${path}`}`
+}
 
 export class ApiError extends Error {
   constructor(status, message, payload) {
@@ -47,7 +57,7 @@ async function request(path, options = {}) {
   }
 
   try {
-    const resp = await fetch(path, init)
+    const resp = await fetch(apiPath(path), init)
 
     if (resp.status === 401) {
       // 登录态失效：刷新页面触发路由守卫重新检查
@@ -99,7 +109,7 @@ async function postStream(path, body, onEvent, options = {}) {
   }
 
   try {
-    const resp = await fetch(path, {
+    const resp = await fetch(apiPath(path), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -167,7 +177,7 @@ export const api = {
   /** 以纯文本全量拉取（带进度回调），用于大日志。 */
   getTextWithProgress: (path, onProgress, signal) => new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('GET', path)
+    xhr.open('GET', apiPath(path))
     xhr.responseType = 'text'
     let total = 0
     xhr.onprogress = (e) => {

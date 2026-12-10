@@ -15,10 +15,15 @@ from neuops.master.services.db import (
 )
 
 
-def test_master_app_health_and_packaged_static(tmp_path, monkeypatch):
+def test_master_app_health_and_frontend_boundary(tmp_path, monkeypatch):
     database = tmp_path / "master.db"
     nodes = tmp_path / "nodes.json"
     nodes.write_text(json.dumps({"nodes_pool": []}), encoding="utf-8")
+    dist = tmp_path / "web-dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<html>NeuOps SPA</html>", encoding="utf-8")
+    (dist / "notice.txt").write_text("公告：admin", encoding="utf-8")
+    (dist / "assets" / "app.js").write_text("console.log(1)", encoding="utf-8")
     migrate_database(
         database,
         MASTER_MIGRATIONS,
@@ -29,9 +34,10 @@ def test_master_app_health_and_packaged_static(tmp_path, monkeypatch):
     monkeypatch.setenv("NEU_BOX_NODES_CONFIG", str(nodes))
     monkeypatch.setenv("NEU_BOX_UPLOAD_DIR", str(tmp_path / "uploads"))
     monkeypatch.setenv("NEU_BOX_EXPERIMENT_LOG_DIR", str(tmp_path / "exp-logs"))
+    monkeypatch.setenv("NEUOPS_WEB_DIST", str(dist))
     MasterDatabase._instance = None
 
-    from neuops.master.app import create_app
+    from neuops.master.factory import create_app
 
     app = create_app()
     client = app.test_client()
@@ -39,21 +45,41 @@ def test_master_app_health_and_packaged_static(tmp_path, monkeypatch):
     assert health.status_code == 200
     assert health.json["role"] == "master"
     assert health.json["api_version"] == API_VERSION
-    assert health.json["schema_version"] == 5
+    assert health.json["schema_version"] == 8
     assert client.get("/").status_code == 200
-    notice = client.get("/static/notice.txt")
-    assert notice.status_code == 200
-    assert b"admin" in notice.data
-    assert b"231415926@qq.com" in notice.data
-    assert b"QQ SMTP" in notice.data
-    assert b"root" in notice.data
+    assert b"NeuOps SPA" in client.get("/").data
+    # SPA page paths no longer collide with API routes.
+    assert b"NeuOps SPA" in client.get("/tasks").data
+    assert b"NeuOps SPA" in client.get("/experiments/abc").data
+    assert b"NeuOps SPA" in client.get("/admin/users").data
+    assert client.get("/assets/app.js").data == b"console.log(1)"
+    assert client.get("/static/notice.txt").data == b"\xe5\x85\xac\xe5\x91\x8a\xef\xbc\x9aadmin"
+    # API routes are explicit and ignore Accept: text/html.
+    api_tasks = client.get("/api/tasks?node_id=x", headers={"Accept": "text/html"})
+    assert api_tasks.status_code == 401
+    assert api_tasks.is_json
+    assert client.get("/api/not-found").status_code == 404
+    assert client.get("/api/not-found").is_json
     rules = {(rule.rule, frozenset(rule.methods)) for rule in app.url_map.iter_rules()}
-    assert any(path == '/tasks' and 'POST' in methods for path, methods in rules)
-    assert any(path == '/tasks' and 'GET' in methods for path, methods in rules)
-    assert any(path == '/tasks' and 'DELETE' in methods for path, methods in rules)
-    assert any(path == '/tasks/mine' and 'GET' in methods for path, methods in rules)
-    assert any(path == '/admin/users' and 'GET' in methods for path, methods in rules)
-    assert any(path == '/admin/users' and 'POST' in methods for path, methods in rules)
+    assert any(path == '/api/tasks' and 'POST' in methods for path, methods in rules)
+    assert any(path == '/api/tasks' and 'GET' in methods for path, methods in rules)
+    assert any(path == '/api/tasks' and 'DELETE' in methods for path, methods in rules)
+    assert any(path == '/api/tasks/mine' and 'GET' in methods for path, methods in rules)
+    assert any(path == '/api/admin/users' and 'GET' in methods for path, methods in rules)
+    assert any(path == '/api/admin/users' and 'POST' in methods for path, methods in rules)
+    assert any(path == '/api/integrations/sub2api/account'
+               and 'GET' in methods for path, methods in rules)
+    assert any(path == '/api/integrations/sub2api/admin/connect'
+               and 'POST' in methods for path, methods in rules)
+    assert not any(path.startswith('/api/integrations/sub2api/status')
+                   for path, _methods in rules)
+    # Harmless legacy aliases stay for old clients; page-conflicting aliases go.
+    assert any(path == '/auth/login' and 'POST' in methods for path, methods in rules)
+    assert any(path == '/nodes/config' and 'GET' in methods for path, methods in rules)
+    assert client.get("/auth/register").status_code == 200
+    assert client.get("/api/auth/register").status_code == 200
+    assert not any(path == '/tasks' for path, _methods in rules)
+    assert not any(path.startswith('/ops') for path, _methods in rules)
     assert not any(path.startswith('/command/') for path, _methods in rules)
 
 
@@ -74,7 +100,7 @@ def test_admin_init_preserves_existing_password_and_explicit_reset_updates_it(
     monkeypatch.setenv("ADMIN_USER", "admin")
     monkeypatch.setenv("ADMIN_PASS", "new-password")
 
-    from neuops.master.app import _init_admin, _reset_admin_password
+    from neuops.master.cli import _init_admin, _reset_admin_password
 
     _init_admin()
     assert database.verify_user("admin", "old-password")["id"] == user_id

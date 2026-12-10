@@ -1,0 +1,263 @@
+"""sub2api service: mapping, concurrency, conflicts, key isolation."""
+
+from __future__ import annotations
+
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from neuops.database.migrations import migrate_database
+from neuops.master.clients.sub2api import (
+    Sub2APIClient,
+    Sub2APIConfig,
+    Sub2APIError,
+)
+from neuops.master.services.db import (
+    Database,
+    MIGRATIONS_PACKAGE,
+    REQUIRED_COLUMNS,
+    REQUIRED_INDEXES,
+)
+from neuops.master.services.sub2api import (
+    Sub2APIMappingConflict,
+    Sub2APIService,
+)
+from neuops.master.services.sub2api_store import Sub2APIStore
+
+
+class FakeClient:
+    config = Sub2APIConfig(
+        base_url="http://219.216.64.157:59070/api/v1", timeout=2)
+
+    def __init__(self):
+        self.created = []
+        self.updated = []
+        self.calls = []
+        self.next_id = 100
+        self.conflict_emails = set()
+        self.passwords = {}
+        self.login_calls = []
+
+    def admin_create_user(self, token, payload):
+        assert token == "admin-token"
+        self.created.append(dict(payload))
+        email = payload["email"]
+        if email in self.conflict_emails:
+            raise Sub2APIError(
+                "sub2api 返回 HTTP 409：already exists",
+                status_code=409, upstream_message="already exists")
+        self.next_id += 1
+        uid = self.next_id
+        self.passwords[email] = payload["password"]
+        return {"id": uid, "email": email,
+                "username": payload.get("username", ""), "status": "active"}
+
+    def admin_list_users(self, token, *, page=1, page_size=20, search=""):
+        if search:
+            return {"items": [{"id": 55, "email": search}], "total": 1}
+        return {"items": [], "total": 0}
+
+    def admin_update_user(self, token, user_id, payload):
+        self.updated.append((user_id, payload))
+        return {"id": user_id, **payload}
+
+    def admin_list_groups(self, token):
+        return {"items": [{"id": 2, "name": "team", "platform": "openai",
+                           "status": "active"}]}
+
+    def login(self, email, password):
+        self.login_calls.append((email, password))
+        upstream_id = 99 if email == "existing@example.invalid" else None
+        if upstream_id:
+            return {"access_token": "user-token", "expires_in": 3600,
+                    "user": {"id": upstream_id, "email": email,
+                             "username": "existing",
+                             "role": "admin" if password == "admin-pass"
+                             else "user"}}
+        # Dedicated accounts are created by this fake above.
+        matches = [
+            item for item in self.created
+            if item["email"] == email and item["password"] == password
+        ]
+        if not matches:
+            raise Sub2APIError("login failed", status_code=401)
+        created_index = self.created.index(matches[0])
+        upstream_id = 100 + created_index + 1
+        return {"access_token": "user-token", "expires_in": 3600,
+                "user": {"id": upstream_id, "email": email,
+                         "username": matches[0]["username"]}}
+
+    def me(self, token):
+        return {"id": 100, "email": "mapped@example.invalid",
+                "status": "active", "balance": 3.5}
+
+    def user_groups(self, token):
+        return [{"id": 2, "name": "team", "platform": "openai"}]
+
+    def user_keys(self, token, *, page=1, page_size=50):
+        return {"items": [{"id": 7, "name": "laptop", "key": "sk-own"}],
+                "total": 1}
+
+    def user_create_key(self, token, payload):
+        self.calls.append(("create_key", token, payload))
+        return {"id": 8, "name": payload["name"], "key": "sk-created"}
+
+    def user_delete_key(self, token, key_id):
+        self.calls.append(("delete_key", token, key_id))
+        return {"message": "deleted"}
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "test-secret-for-sub2api")
+    database = tmp_path / "master.db"
+    migrate_database(database, MIGRATIONS_PACKAGE, REQUIRED_COLUMNS,
+                     REQUIRED_INDEXES)
+    db = Database(str(database))
+    Database._instance = db
+    alice = db.create_user("alice", "pass1234", email="alice@example.invalid",
+                            sub2api_enabled=True)
+    bob = db.create_user("bob", "pass1234", email="bob@example.invalid",
+                         sub2api_enabled=True)
+    store = Sub2APIStore(db)
+    store.save_service(
+        base_url="http://219.216.64.157:59070/api/v1",
+        admin_user_id=1,
+        admin_email="admin@example.invalid",
+        access_token="admin-token",
+        refresh_token="refresh-token",
+        token_expires_at=time.time() + 3600,
+    )
+    fake = FakeClient()
+    service = Sub2APIService(client=fake, store=store, database=db)
+    return {
+        "db": db, "store": store, "fake": fake, "service": service,
+        "alice": db.get_user(alice), "bob": db.get_user(bob),
+    }
+
+
+def test_lazy_provision_is_idempotent_under_concurrency(env):
+    service, fake, alice = env["service"], env["fake"], env["alice"]
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        links = list(executor.map(
+            lambda _: service.ensure_user_link(alice), range(16)))
+
+    assert len(fake.created) == 1
+    assert len({link["upstream_user_id"] for link in links}) == 1
+    assert fake.created[0]["email"] == "alice@example.invalid"
+    assert fake.passwords["alice@example.invalid"] == fake.created[0]["password"]
+    # 专属账户随机密码不是 NeuOps 密码。
+    assert fake.created[0]["password"] != "pass1234"
+
+    stored = env["store"].get_link(alice["id"])
+    assert stored["state"] == "active"
+    assert "password_enc" in stored and stored["password_enc"]
+
+
+def test_access_revocation_blocks_before_upstream_and_keeps_mapping(env):
+    service, fake, alice, db = (
+        env["service"], env["fake"], env["alice"], env["db"])
+    service.ensure_user_link(alice)
+    db.set_user_sub2api_enabled(alice["id"], False)
+    alice = db.get_user(alice["id"])
+
+    with pytest.raises(PermissionError, match="准入"):
+        service.ensure_user_link(alice)
+    assert len(fake.created) == 1
+    assert env["store"].get_link(alice["id"])["state"] == "active"
+
+
+def test_email_conflict_is_explicit_then_admin_can_provision_new(env):
+    service, fake, alice = env["service"], env["fake"], env["alice"]
+    fake.conflict_emails.add("alice@example.invalid")
+
+    with pytest.raises(Sub2APIMappingConflict) as error:
+        service.ensure_user_link(alice)
+    assert error.value.upstream_user_id == 55
+    link = env["store"].get_link(alice["id"])
+    assert link["state"] == "conflict"
+    assert link["password_enc"] is None
+
+    resolved = service.admin_resolve_conflict(alice["id"])
+    assert resolved["state"] == "active"
+    assert resolved["upstream_email"].startswith("neuops+")
+
+
+def test_admin_bind_existing_never_changes_password(env):
+    service, fake = env["service"], env["fake"]
+    alice = env["alice"]
+    mapping = service.admin_bind_existing(
+        local_user_id=alice["id"], upstream_user_id=99,
+        email="existing@example.invalid", password="existing-pass",
+    )
+    assert mapping["state"] == "active"
+    assert mapping["upstream_user_id"] == 99
+    assert ("existing@example.invalid", "existing-pass") in fake.login_calls
+    # 没有调用任何上游更新/改密接口。
+    assert fake.updated == []
+
+
+def test_admin_bind_refuses_upstream_admin_account(env):
+    service = env["service"]
+    with pytest.raises(PermissionError, match="管理员"):
+        service.admin_bind_existing(
+            local_user_id=env["alice"]["id"], upstream_user_id=99,
+            email="existing@example.invalid", password="admin-pass",
+        )
+
+
+def test_personal_keys_use_own_dedicated_token_and_no_service_token(env):
+    service, fake, alice = env["service"], env["fake"], env["alice"]
+    account = service.personal_account(alice)
+    assert account["account"]["id"] == 100
+    assert account["groups"][0]["name"] == "team"
+
+    keys = service.personal_keys(alice)
+    assert keys["keys"][0]["id"] == 7
+    created = service.personal_create_key(alice, {"name": "new", "group_id": 2})
+    assert created["key"]["key"] == "sk-created"
+    service.personal_delete_key(alice, 8)
+
+    assert fake.login_calls
+    assert all(token == "user-token" for _, token, _ in fake.calls
+               if isinstance(_, str) and _ == "create_key")
+    assert fake.created[0]["password"] not in str(account)
+    assert "admin-token" not in str(keys)
+    assert "admin-token" not in str(account)
+
+
+def test_admin_list_users_includes_mapping_but_not_password(env):
+    service, fake, alice = env["service"], env["fake"], env["alice"]
+    link = service.ensure_user_link(alice)
+    fake.admin_list_users = lambda token, **kwargs: {
+        "items": [{"id": link["upstream_user_id"],
+                   "email": link["upstream_email"], "status": "active"}],
+        "total": 1,
+    }
+    data = service.admin_list_users()
+    assert data["items"][0]["mapping"]["local_user_id"] == alice["id"]
+    assert "password_enc" not in str(data)
+    assert fake.created[0]["password"] not in str(data)
+
+
+def test_service_tokens_and_generated_passwords_are_encrypted_at_rest(env):
+    service, fake, alice, db = (
+        env["service"], env["fake"], env["alice"], env["db"])
+    service.ensure_user_link(alice)
+    with db.connection() as conn:
+        link = conn.execute(
+            "SELECT password_enc FROM sub2api_user_links "
+            "WHERE local_user_id=?", (alice["id"],)
+        ).fetchone()
+        cred = conn.execute(
+            "SELECT access_token_enc, refresh_token_enc "
+            "FROM sub2api_service_credentials WHERE id='default'"
+        ).fetchone()
+    assert link["password_enc"]
+    assert link["password_enc"] != fake.created[0]["password"]
+    assert fake.created[0]["password"] not in link["password_enc"]
+    assert cred["access_token_enc"] != "admin-token"
+    assert "admin-token" not in cred["access_token_enc"]
+    assert "refresh-token" not in str(cred["refresh_token_enc"])

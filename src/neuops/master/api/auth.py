@@ -55,6 +55,7 @@ def _public_user(user: dict) -> dict:
         "role": user.get("role"),
         "email": user.get("email") or "",
         "email_verified_at": user.get("email_verified_at"),
+        "sub2api_enabled": bool(user.get("sub2api_enabled", 0)),
     }
 
 

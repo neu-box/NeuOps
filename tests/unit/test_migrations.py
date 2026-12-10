@@ -27,10 +27,12 @@ from neuops.master.services.db import (
     [
         (
             MASTER_MIGRATIONS, MASTER_COLUMNS, MASTER_INDEXES,
-            (1, 2, 3, 4, 5),
+            (1, 2, 3, 4, 5, 6, 7, 8),
             [(1, "initial"), (2, "user_system"),
              (3, "node_credentials_password"),
-             (4, "ops_tickets"), (5, "user_email")],
+             (4, "ops_tickets"), (5, "user_email"),
+             (6, "sub2api_integration"), (7, "sub2api_access"),
+             (8, "sub2api_service_settings")],
         ),
     ],
 )
@@ -275,7 +277,7 @@ def test_legacy_v1_database_can_be_adopted_with_legacy_schema(tmp_path):
         legacy_indexes=LEGACY_REQUIRED_INDEXES,
     )
     assert status.state == "current"
-    assert status.current == 5
+    assert status.current == 8
     with sqlite3.connect(database) as conn:
         tables = {
             row[0] for row in conn.execute(
@@ -286,4 +288,79 @@ def test_legacy_v1_database_can_be_adopted_with_legacy_schema(tmp_path):
                 "SELECT version FROM schema_migrations ORDER BY version")
         ]
     assert "ops_tickets" in tables
-    assert versions == [1, 2, 3, 4, 5]
+    assert "sub2api_user_links" in tables
+    assert "sub2api_service_settings" in tables
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8]
+
+
+def test_existing_ops_schema_and_data_remain_after_feature_removal(tmp_path):
+    """功能移除不删除历史 ops 表/数据，也不破坏迁移 checksum。"""
+    database = tmp_path / "master-with-ops.db"
+    migrate_database(
+        database,
+        MASTER_MIGRATIONS,
+        MASTER_COLUMNS,
+        MASTER_INDEXES,
+    )
+    with sqlite3.connect(database) as conn:
+        conn.execute(
+            "INSERT INTO ops_tickets "
+            "(id, title, created_by, created_at, updated_at) "
+            "VALUES ('legacy-ticket', '历史工单', 'alice', 1.0, 1.0)"
+        )
+        conn.commit()
+
+    status = migrate_database(
+        database,
+        MASTER_MIGRATIONS,
+        MASTER_COLUMNS,
+        MASTER_INDEXES,
+    )
+    assert status.state == "current"
+    assert status.current == 8
+    with sqlite3.connect(database) as conn:
+        title = conn.execute(
+            "SELECT title FROM ops_tickets WHERE id='legacy-ticket'"
+        ).fetchone()[0]
+        tables = {
+            row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")
+        }
+    assert title == "历史工单"
+    assert "ops_tickets" in tables
+    assert "ops_knowledge" in tables
+
+
+def test_sub2api_access_defaults_to_denied_and_admin_can_grant(tmp_path):
+    database = tmp_path / "master-access.db"
+    migrate_database(
+        database,
+        MASTER_MIGRATIONS,
+        MASTER_COLUMNS,
+        MASTER_INDEXES,
+    )
+    from neuops.master.services.db import Database
+
+    db = Database(str(database))
+    user_id = db.create_user("alice", "pass1234")
+    assert db.get_user(user_id)["sub2api_enabled"] == 0
+
+    assert db.set_user_sub2api_enabled(user_id, True) is True
+    assert db.get_user(user_id)["sub2api_enabled"] == 1
+    # 撤销准入只改变访问，不删除任何映射数据。
+    with sqlite3.connect(database) as conn:
+        conn.execute(
+            "INSERT INTO sub2api_user_links "
+            "(local_user_id, upstream_user_id, upstream_email, state, "
+            " created_at, updated_at) "
+            "VALUES (?, 42, 'mapped@example.invalid', 'active', 1, 1)",
+            (user_id,),
+        )
+        conn.commit()
+    db.set_user_sub2api_enabled(user_id, False)
+    with sqlite3.connect(database) as conn:
+        link = conn.execute(
+            "SELECT upstream_user_id FROM sub2api_user_links "
+            "WHERE local_user_id=?", (user_id,)
+        ).fetchone()
+    assert link[0] == 42

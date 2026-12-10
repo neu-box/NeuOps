@@ -29,7 +29,7 @@ async function loadMyTasks() {
 
 async function loadNotice() {
   try {
-    const r = await fetch('/static/notice.txt')
+    const r = await fetch('/notice.txt')
     if (r.ok) {
       const text = await r.text()
       if (text.trim()) notice.value = marked.parse(text)

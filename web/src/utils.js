@@ -54,17 +54,34 @@ export function memUsedPercent(idle, total) {
   return ((total - idle) / total) * 100
 }
 
+// NeuOps/Worker return Unix seconds; sub2api returns RFC 3339 date strings.
+function parseTime(value) {
+  if (value == null || (typeof value === 'string' && !value.trim())) return null
+  let d
+  if (typeof value === 'number' ||
+      (typeof value === 'string' && /^[+-]?\d+(?:\.\d+)?$/.test(value.trim()))) {
+    const n = Number(value)
+    if (!Number.isFinite(n)) return null
+    d = new Date(Math.abs(n) < 1e12 ? n * 1000 : n)
+  } else if (typeof value === 'string') {
+    d = new Date(value)
+  } else {
+    return null
+  }
+  return Number.isFinite(d.getTime()) ? d : null
+}
+
 export function formatTime(ts) {
-  if (!ts) return '—'
-  const d = new Date(ts * 1000)
+  const d = parseTime(ts)
+  if (!d) return '—'
   const pad = n => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
     `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
 export function formatTimeShort(ts) {
-  if (!ts) return '—'
-  const d = new Date(ts * 1000)
+  const d = parseTime(ts)
+  if (!d) return '—'
   const pad = n => String(n).padStart(2, '0')
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }

@@ -67,7 +67,7 @@ def env(tmp_path, monkeypatch):
             return _FakeResponse(200, {"status": "online", "total_devices": 2,
                                        "idle_devices": 1})
         calls["other"] += 1
-        if url.endswith("/tasks"):
+        if url.endswith("/api/tasks"):
             return _FakeResponse(200, {"queue": []})
         return _FakeResponse(404, {"error": "unknown"})
 
@@ -82,7 +82,7 @@ def env(tmp_path, monkeypatch):
 
     app = create_app()
     client = app.test_client()
-    resp = client.post("/auth/login",
+    resp = client.post("/api/auth/login",
                        json={"username": "alice", "password": PASSWORD})
     assert resp.status_code == 200, resp.get_json()
     yield {"client": client, "calls": calls}
@@ -92,7 +92,7 @@ def env(tmp_path, monkeypatch):
 def test_get_all_nodes_default_uses_cache(env):
     client, calls = env["client"], env["calls"]
 
-    resp = client.post("/nodes/get_all_nodes", json={})
+    resp = client.post("/api/nodes/get_all_nodes", json={})
     assert resp.status_code == 200
     assert len(resp.get_json()["nodes"]) == 1
     # 默认热路径：不产生任何 worker /status I/O
@@ -102,12 +102,12 @@ def test_get_all_nodes_default_uses_cache(env):
 def test_get_all_nodes_refresh_queries_live(env):
     client, calls = env["client"], env["calls"]
 
-    resp = client.post("/nodes/get_all_nodes", json={"refresh": True})
+    resp = client.post("/api/nodes/get_all_nodes", json={"refresh": True})
     assert resp.status_code == 200
     assert calls["status"] == 1
 
     # query 参数形式同样生效
-    resp = client.post("/nodes/get_all_nodes?refresh=1", json={})
+    resp = client.post("/api/nodes/get_all_nodes?refresh=1", json={})
     assert resp.status_code == 200
     assert calls["status"] == 2
 
@@ -117,5 +117,5 @@ def test_get_all_nodes_requires_login(env):
 
     app = create_app()
     anon = app.test_client()
-    resp = anon.post("/nodes/get_all_nodes", json={})
+    resp = anon.post("/api/nodes/get_all_nodes", json={})
     assert resp.status_code == 401

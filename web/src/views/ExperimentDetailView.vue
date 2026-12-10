@@ -109,7 +109,7 @@ async function loadBlockLog(block) {
   if (!block.task_id) return
   // 1) master 缓存
   try {
-    const r = await fetch(`/experiments/log/${block.task_id}`)
+    const r = await fetch(`/api/experiments/log/${block.task_id}`)
     if (r.ok) {
       block.log = handleCR(await r.text())
       block.logLoaded = true

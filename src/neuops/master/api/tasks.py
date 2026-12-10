@@ -173,12 +173,10 @@ def create_task():
         return {'error': '登录状态异常，请重新登录'}, 401
 
     worker_user = _worker_user_id(node_id)
-    # root 是特权身份，只能通过 /ops 工单审批 + 一次性执行器使用。
-    # 普通任务队列（/tasks）对普通用户、管理员和 AI 一律不使用 root。
+    # root 是节点上的特权身份；普通任务队列不提供提权通道。
+    # NeuOps 不管理 root 审批/执行流程，也不应成为绕过节点授权的入口。
     if worker_user == 'root':
-        return {
-            'error': 'root 命令必须通过运维工单审批流程执行（/ops）',
-        }, 403
+        return {'error': '普通任务不允许以 root 身份提交'}, 403
 
     req = {
         'command': command,
@@ -192,6 +190,10 @@ def create_task():
         'target': data.get('target'),
         'priority': data.get('priority', 0),
     }
+    # Optional execution timeout (seconds).  Omit the key entirely when the
+    # caller left it blank so old Workers keep their unlimited default.
+    if data.get('timeout') is not None:
+        req['timeout'] = data.get('timeout')
 
     try:
         resp = _forward(node_id, '/tasks', method='POST', body=req)

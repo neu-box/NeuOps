@@ -96,6 +96,12 @@ function openInNewPage() {
 }
 
 defineExpose({ reload: load })
+function formatTimeout(seconds) {
+  if (seconds >= 3600 && seconds % 3600 === 0) return `${seconds / 3600} 小时`
+  if (seconds >= 60 && seconds % 60 === 0) return `${seconds / 60} 分钟`
+  return `${seconds} 秒`
+}
+
 </script>
 
 <template>
@@ -132,6 +138,10 @@ defineExpose({ reload: load })
           <template v-if="task.devices && task.devices.length">（{{ task.devices.join(', ') }}）</template>
         </span>
         <span class="k">创建</span><span class="v">{{ formatTime(task.created_at) }}</span>
+        <span class="k">执行超时</span><span class="v">{{ task.timeout_seconds ? formatTimeout(task.timeout_seconds) : '不限' }}</span>
+        <template v-if="task.effective_timeout_seconds && task.effective_timeout_seconds !== task.timeout_seconds">
+          <span class="k">节点生效上限</span><span class="v">{{ formatTimeout(task.effective_timeout_seconds) }}</span>
+        </template>
         <template v-if="isQueued">
           <span class="k">队列位置</span><span class="v">#{{ task.position ?? '?' }}</span>
           <span class="k">优先级</span><span class="v">{{ task.priority ? '赶论文' : '普通' }}</span>

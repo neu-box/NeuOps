@@ -21,6 +21,7 @@ globalThis.fetch = async (path, init) => {
 // ── POST JSON ────────────────────────────────────────────────
 await api.post('/auth/login', { username: 'u', password: 'p' })
 let c = calls.at(-1)
+assert.equal(c.path, '/api/auth/login')
 assert.equal(c.init.headers['Content-Type'], 'application/json')
 assert.equal(c.init.body, JSON.stringify({ username: 'u', password: 'p' }))
 
@@ -38,6 +39,7 @@ assert.equal(c.init.headers['Content-Type'], 'application/json')
 // ── GET 无 body：不加 Content-Type ───────────────────────────
 await api.get('/auth/me')
 c = calls.at(-1)
+assert.equal(c.path, '/api/auth/me')
 assert.equal(c.init.headers['Content-Type'], undefined)
 
 // ── FormData：不覆盖浏览器自带的 multipart Content-Type ──────
@@ -73,5 +75,18 @@ await assert.rejects(
   api.get('/auth/me', { timeout: 10 }),
   error => error.status === 0 && error.message === '请求超时',
 )
+
+// ── 已带 /api 前缀不重复添加；绝对 URL 不改写 ───────────────
+globalThis.fetch = async (path, init) => {
+  calls.push({ path, init })
+  return new Response(JSON.stringify({ ok: true }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+await api.get('/api/tasks?node_id=n1')
+assert.equal(calls.at(-1).path, '/api/tasks?node_id=n1')
+await api.get('https://sub2api.example/v1/models')
+assert.equal(calls.at(-1).path, 'https://sub2api.example/v1/models')
 
 console.log('api.js smoke: all assertions passed')

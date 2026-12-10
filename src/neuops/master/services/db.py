@@ -2,7 +2,11 @@
 
 特性:
   - WAL 模式，每次操作独立连接、用完即关，避免锁争用
-  - 表: users, user_credentials, experiments, folders
+  - 表: users, user_credentials, experiments, folders,
+         task_submissions, email_login_codes, sub2api integration
+
+旧版本遗留的 ops_* 表不在此模块读写；迁移文件保留以维持已部署数据库
+schema 版本与 checksum 兼容，数据不会被自动删除。
 
 块（block）模型:
   实验由多个 block 组成，按顺序排列:
@@ -32,6 +36,7 @@ REQUIRED_COLUMNS = {
     "users": (
         "id", "username", "password_hash", "role", "created_at",
         "is_active", "last_login_at", "email", "email_verified_at",
+        "sub2api_enabled",
     ),
     "user_credentials": (
         "id", "user_id", "node_name", "username", "created_at",
@@ -45,29 +50,22 @@ REQUIRED_COLUMNS = {
     "task_submissions": (
         "id", "task_id", "node_id", "user_name", "command", "created_at",
     ),
-    "ops_tickets": (
-        "id", "kind", "status", "title", "request", "command",
-        "target_node_id", "target_node_name", "target_node_address",
-        "exec_env", "params", "ai_suggestion", "ai_model", "risk_level",
-        "knowledge_payload", "admin_note", "approval_snapshot",
-        "approval_hash", "approval_token", "created_by", "created_by_id",
-        "created_at", "updated_at", "submitted_at", "approved_by",
-        "approved_at", "approval_reason", "rejected_by", "rejected_at",
-        "reject_reason", "executed_by", "executed_at", "worker_task_id",
-        "execution_status", "exec_result", "exec_log_path",
-        "source_ticket_id", "untrusted",
-    ),
-    "ops_ticket_events": (
-        "id", "ticket_id", "actor", "action", "detail", "created_at",
-    ),
-    "ops_knowledge": (
-        "id", "ticket_id", "title", "content", "kind", "tags",
-        "source_ticket_ids", "content_hash", "created_by", "approved_by",
-        "created_at", "approved_at", "updated_at",
-    ),
     "email_login_codes": (
         "id", "user_id", "email", "code_hash", "created_at", "expires_at",
         "used_at", "attempts",
+    ),
+    "sub2api_service_credentials": (
+        "id", "base_url", "admin_user_id", "admin_email",
+        "access_token_enc", "refresh_token_enc", "token_expires_at",
+        "created_at", "updated_at",
+    ),
+    "sub2api_user_links": (
+        "local_user_id", "upstream_user_id", "upstream_email",
+        "upstream_username", "password_enc", "state", "conflict_detail",
+        "created_at", "updated_at",
+    ),
+    "sub2api_service_settings": (
+        "id", "base_url", "updated_at",
     ),
 }
 # Neu Box 0.2.2 / schema v1 的原始结构：仅在接管“已有业务表但没有
@@ -101,16 +99,11 @@ REQUIRED_INDEXES = (
     "idx_folder_parent",
     "idx_ts_user",
     "idx_ts_node",
-    "idx_ops_tickets_status",
-    "idx_ops_tickets_creator",
-    "idx_ops_tickets_kind",
-    "idx_ops_tickets_source",
-    "idx_ops_events_ticket",
-    "idx_ops_knowledge_created",
-    "idx_ops_knowledge_kind",
     "idx_users_email",
     "idx_email_codes_user",
     "idx_email_codes_email",
+    "idx_sub2api_links_upstream",
+    "idx_sub2api_links_state",
 )
 
 
@@ -160,7 +153,7 @@ class Database:
             yield conn
 
     def connection(self):
-        """Public connection context for feature modules (Rroot 等)."""
+        """Public connection context for feature modules."""
         return self._conn()
 
     # ═══════════════════════════════════════════════════════════
@@ -353,8 +346,12 @@ class Database:
         return bcrypt.checkpw(password.encode('utf-8'), password_hash.encode('utf-8'))
 
     def create_user(self, username: str, password: str, role: str = 'user',
-                    email: str = '') -> str:
-        """创建用户，返回 user_id。用户名/邮箱冲突返回 None。"""
+                    email: str = '', sub2api_enabled: bool = False) -> str:
+        """创建用户，返回 user_id。用户名/邮箱冲突返回 None。
+
+        sub2api 准入默认关闭；只有管理员创建入口可以显式开启，注册/普通
+        用户资料接口不得自授。
+        """
         with self._conn() as conn:
             uid = uuid.uuid4().hex[:12]
             now = time.time()
@@ -362,10 +359,12 @@ class Database:
             try:
                 conn.execute(
                     'INSERT INTO users '
-                    '(id, username, password_hash, role, created_at, email) '
-                    'VALUES (?, ?, ?, ?, ?, ?)',
+                    '(id, username, password_hash, role, created_at, email, '
+                    ' sub2api_enabled) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?)',
                     (uid, username, password_hash, role, now,
-                     email.strip().lower() or None))
+                     email.strip().lower() or None,
+                     1 if sub2api_enabled else 0))
                 conn.commit()
                 return uid
             except sqlite3.IntegrityError:
@@ -387,7 +386,7 @@ class Database:
         with self._conn() as conn:
             row = conn.execute(
                 'SELECT id, username, role, created_at, is_active, last_login_at, '
-                'email, email_verified_at '
+                'email, email_verified_at, sub2api_enabled '
                 'FROM users WHERE id=?', (user_id,)).fetchone()
             return dict(row) if row else None
 
@@ -396,7 +395,7 @@ class Database:
         with self._conn() as conn:
             row = conn.execute(
                 'SELECT id, username, role, created_at, is_active, last_login_at, '
-                'email, email_verified_at '
+                'email, email_verified_at, sub2api_enabled '
                 'FROM users WHERE username=?', (username,),
             ).fetchone()
             return dict(row) if row else None
@@ -406,7 +405,7 @@ class Database:
         with self._conn() as conn:
             row = conn.execute(
                 'SELECT id, username, role, created_at, is_active, last_login_at, '
-                'email, email_verified_at '
+                'email, email_verified_at, sub2api_enabled '
                 'FROM users WHERE email=?', (email.strip().lower(),),
             ).fetchone()
             return dict(row) if row else None
@@ -447,7 +446,7 @@ class Database:
         with self._conn() as conn:
             rows = conn.execute(
                 'SELECT id, username, role, created_at, is_active, last_login_at, '
-                'email, email_verified_at '
+                'email, email_verified_at, sub2api_enabled '
                 'FROM users ORDER BY created_at'
             ).fetchall()
             return [dict(r) for r in rows]
@@ -466,6 +465,14 @@ class Database:
         with self._conn() as conn:
             cursor = conn.execute(
                 'UPDATE users SET role=? WHERE id=?', (role, user_id))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def set_user_sub2api_enabled(self, user_id: str, enabled: bool) -> bool:
+        with self._conn() as conn:
+            cursor = conn.execute(
+                "UPDATE users SET sub2api_enabled=? WHERE id=?",
+                (1 if enabled else 0, user_id))
             conn.commit()
             return cursor.rowcount > 0
 

@@ -2,7 +2,8 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { fileURLToPath, URL } from 'node:url'
 
-// 构建产物直接输出到 Flask 的 static 目录。
+// 前端构建产物位于 web/dist，与后端 Python 包完全分离。
+// 开发服务器只代理 /api（以及历史上传/健康检查路径）到 Flask master。
 // 注意: 构建会清空输出目录 —— 需要长期保留的静态资源放在 web/public/
 // （构建时原样拷贝，如 notice.txt、explanation.png）。
 export default defineConfig({
@@ -16,18 +17,14 @@ export default defineConfig({
   server: {
     // 本地开发时代理 API 到 master（默认 25565）
     proxy: {
-      '/auth': 'http://127.0.0.1:25565',
-      '/tasks': 'http://127.0.0.1:25565',
-      '/ops': 'http://127.0.0.1:25565',
-      '/nodes': 'http://127.0.0.1:25565',
-      '/experiments': 'http://127.0.0.1:25565',
-      '/admin': 'http://127.0.0.1:25565',
-      '/static': 'http://127.0.0.1:25565',
+      '/api': 'http://127.0.0.1:25565',
+      // 历史实验图片 URL 固定为 /static/uploads/...，开发时需转发。
+      '/static/uploads': 'http://127.0.0.1:25565',
       '/healthz': 'http://127.0.0.1:25565',
     },
   },
   build: {
-    outDir: '../src/neuops/master/static',
+    outDir: 'dist',
     emptyOutDir: true,
     chunkSizeWarningLimit: 900,
   },

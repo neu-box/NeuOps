@@ -55,6 +55,7 @@ def create_user():
     password = data.get('password') or ''
     role = (data.get('role') or 'user').strip()
     email = _normalize_email(data.get('email') or '')
+    sub2api_enabled = bool(data.get('sub2api_enabled', False))
 
     if not _USERNAME_RE.match(username):
         return {'error': '用户名需为 2-32 位字母/数字/_.- '}, 400
@@ -65,7 +66,10 @@ def create_user():
     if email and _validate_email(email):
         return {'error': _validate_email(email)}, 400
 
-    uid = _db().create_user(username, password, role=role, email=email)
+    uid = _db().create_user(
+        username, password, role=role, email=email,
+        sub2api_enabled=sub2api_enabled,
+    )
     if not uid:
         return {'error': f'用户名或邮箱 "{username}" 已存在'}, 409
     logger.info('管理员创建用户: %s (%s)', username, role)
@@ -77,7 +81,8 @@ def create_user():
 def update_user(user_id: str):
     """修改用户角色 / 启用状态。
 
-    请求体: { "role"?: "user|admin", "is_active"?: true|false }
+    请求体: { "role"?: "user|admin", "is_active"?: true|false,
+              "sub2api_enabled"?: true|false }
 
     保护规则:
       - 不能修改自己的角色或禁用自己
@@ -93,6 +98,7 @@ def update_user(user_id: str):
 
     new_role = data.get('role')
     new_active = data.get('is_active')
+    new_sub2api = data.get('sub2api_enabled')
 
     if is_self and (new_role is not None or new_active is False):
         return {'error': '不能修改自己的角色或禁用自己'}, 400
@@ -109,9 +115,11 @@ def update_user(user_id: str):
         _db().set_user_role(user_id, new_role)
     if new_active is not None:
         _db().set_user_active(user_id, bool(new_active))
+    if new_sub2api is not None:
+        _db().set_user_sub2api_enabled(user_id, bool(new_sub2api))
 
-    logger.info('管理员更新用户 %s: role=%s active=%s',
-                user['username'], new_role, new_active)
+    logger.info('管理员更新用户 %s: role=%s active=%s sub2api=%s',
+                user['username'], new_role, new_active, new_sub2api)
     return {'message': '已更新'}, 200
 
 

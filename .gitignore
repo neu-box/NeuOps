@@ -8,8 +8,8 @@ __pycache__/
 *.db-shm
 *.db-wal
 .venv/
-build/
-dist/
+/build/
+/dist/
 .env
 /runtime/
 *.log

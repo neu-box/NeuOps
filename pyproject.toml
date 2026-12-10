@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "neuops"
 dynamic = ["version"]
-description = "NeuOps (master): node pool, task forwarding, experiments, AI ops tickets and self-learning knowledge base"
+description = "NeuOps (master): node pool, task forwarding, experiments and user permissions"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -40,7 +40,6 @@ where = ["src"]
 [tool.setuptools.package-data]
 "neuops.master" = [
     "migrations/*.sql",
-    "static/**/*",
 ]
 
 [tool.pytest.ini_options]

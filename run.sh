@@ -75,11 +75,16 @@ fi
 cd "$SCRIPT_DIR"
 unset VIRTUAL_ENV || true
 
+if [[ ! -f "$SCRIPT_DIR/web/dist/index.html" ]]; then
+    echo "error: 前端构建产物不存在: $SCRIPT_DIR/web/dist/index.html" >&2
+    echo "       请先执行: cd web && npm ci && npm run build" >&2
+    exit 1
+fi
+
 mkdir -p \
     "$RUNTIME_DIR/config" \
     "$RUNTIME_DIR/data/master/uploads" \
     "$RUNTIME_DIR/data/master/experiment-logs" \
-    "$RUNTIME_DIR/data/master/ops-logs" \
     "$RUNTIME_DIR/data/backups" \
     "$RUNTIME_DIR/logs"
 
@@ -146,7 +151,7 @@ elif [[ ! -f "$NODES_PATH" ]]; then
 fi
 
 echo "[neuops] 执行数据库迁移"
-"$PYTHON_BIN" -m neuops.master.app \
+"$PYTHON_BIN" -m neuops.master \
     --config "$CONFIG_PATH" db migrate
 
 if ((RESET_ADMIN_PASSWORD)); then
@@ -155,7 +160,7 @@ if ((RESET_ADMIN_PASSWORD)); then
         replace_setting ADMIN_PASS "$GENERATED_ADMIN_PASS"
     fi
     printf '%s\n' "$GENERATED_ADMIN_PASS" | \
-        "$PYTHON_BIN" -m neuops.master.app \
+        "$PYTHON_BIN" -m neuops.master \
             --config "$CONFIG_PATH" admin reset-password --password-stdin
     echo "[neuops] 新管理员密码: $GENERATED_ADMIN_PASS"
     echo "[neuops] 密码已写入 $CONFIG_PATH，请妥善保存"
@@ -168,5 +173,5 @@ if ((PREPARE_ONLY)); then
 fi
 
 echo "[neuops] 启动服务"
-exec "$PYTHON_BIN" -m neuops.master.app \
+exec "$PYTHON_BIN" -m neuops.master \
     --config "$CONFIG_PATH" serve "${SERVE_ARGS[@]}"

@@ -6,14 +6,14 @@ import { onMounted, ref } from 'vue'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
 import { api } from '../api'
-import { toast } from '../store'
+import { auth, fetchMe, toast } from '../store'
 import { formatTime } from '../utils'
 
 const users = ref([])
 const loading = ref(false)
 
 const createOpen = ref(false)
-const createForm = ref({ username: '', password: '', email: '', role: 'user' })
+const createForm = ref({ username: '', password: '', email: '', role: 'user', sub2api_enabled: false })
 
 const resetOpen = ref(false)
 const resetTarget = ref(null)
@@ -43,10 +43,11 @@ async function createUser() {
       password: f.password,
       email: f.email.trim(),
       role: f.role,
+      sub2api_enabled: f.sub2api_enabled,
     })
     toast(`用户 "${f.username.trim()}" 已创建`, 'success')
     createOpen.value = false
-    createForm.value = { username: '', password: '', email: '', role: 'user' }
+    createForm.value = { username: '', password: '', email: '', role: 'user', sub2api_enabled: false }
     load()
   } catch (e) {
     toast(e.message, 'error')
@@ -58,6 +59,18 @@ async function toggleActive(u) {
   try {
     await api.put(`/admin/users/${u.id}`, { is_active: active })
     toast(active ? `已启用 "${u.username}"` : `已禁用 "${u.username}"`, 'success')
+    load()
+  } catch (e) {
+    toast(e.message, 'error')
+  }
+}
+
+async function toggleSub2api(u) {
+  try {
+    await api.put(`/admin/users/${u.id}`, { sub2api_enabled: !u.sub2api_enabled })
+    if (u.id === auth.user?.id) await fetchMe()
+    toast(u.sub2api_enabled ? `已撤销 "${u.username}" 的模型服务准入`
+                            : `已授予 "${u.username}" 模型服务准入`, 'success')
     load()
   } catch (e) {
     toast(e.message, 'error')
@@ -128,6 +141,7 @@ onMounted(load)
                 <th>邮箱</th>
                 <th>角色</th>
                 <th>状态</th>
+                <th>模型服务</th>
                 <th>创建时间</th>
                 <th>最近登录</th>
                 <th style="text-align:right">操作</th>
@@ -151,10 +165,19 @@ onMounted(load)
                     <span class="dot" />{{ u.is_active ? '启用' : '禁用' }}
                   </span>
                 </td>
+                <td>
+                  <span class="badge" :class="u.sub2api_enabled ? 'completed' : 'neutral'">
+                    <span class="dot" />{{ u.sub2api_enabled ? '准入' : '关闭' }}
+                  </span>
+                </td>
                 <td class="text-3 small mono">{{ formatTime(u.created_at) }}</td>
                 <td class="text-3 small mono">{{ u.last_login_at ? formatTime(u.last_login_at) : '—' }}</td>
                 <td>
                   <div class="row" style="justify-content:flex-end">
+                    <button class="btn btn-ghost btn-sm" @click="toggleSub2api(u)">
+                      <Icon name="server" :size="13" />
+                      {{ u.sub2api_enabled ? '撤销模型准入' : '授予模型准入' }}
+                    </button>
                     <button class="btn btn-ghost btn-sm" @click="openReset(u)">
                       <Icon name="key" :size="13" /> 重置密码
                     </button>
@@ -194,6 +217,13 @@ onMounted(load)
           <option value="user">普通用户</option>
           <option value="admin">管理员</option>
         </select>
+      </div>
+      <div class="field">
+        <label class="field-label">模型服务准入</label>
+        <label class="row" style="gap:8px;cursor:pointer">
+          <input v-model="createForm.sub2api_enabled" type="checkbox">
+          <span class="text-2 small">允许该用户通过 NeuOps 懒开通和管理个人 sub2api 密钥</span>
+        </label>
       </div>
       <template #footer>
         <button class="btn" @click="createOpen = false">取消</button>

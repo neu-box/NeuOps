@@ -13,22 +13,26 @@ const route = useRoute()
 const user = computed(() => authRO.user)
 const isAdmin = computed(() => user.value?.role === 'admin')
 
-const nav = [
-  { name: 'dashboard', label: '概览', icon: 'grid' },
-  { name: 'ops', label: '运维工单', icon: 'inbox' },
-  { name: 'ops-knowledge', label: '知识库', icon: 'folder' },
-  { name: 'tasks', label: '任务', icon: 'terminal' },
-  { name: 'experiments', label: '实验', icon: 'flask' },
-]
+const nav = computed(() => {
+  const items = [
+    { name: 'dashboard', label: '概览', icon: 'grid' },
+    { name: 'tasks', label: '任务', icon: 'terminal' },
+    { name: 'experiments', label: '实验', icon: 'flask' },
+  ]
+  items.push({ name: 'sub2api', label: '共享LLM账号池', icon: 'key' })
+  return items
+})
 const adminNav = [
   { name: 'admin-users', label: '用户管理', icon: 'users' },
   { name: 'admin-nodes', label: '节点管理', icon: 'server' },
+  { name: 'admin-sub2api', label: '模型服务管理', icon: 'key' },
 ]
 
 function isActive(name) {
   if (route.name === name) return true
   // 实验详情也高亮“实验”
   if (name === 'experiments' && route.name === 'experiment-detail') return true
+  if (name === 'admin-sub2api' && route.name === 'admin-sub2api') return true
   return false
 }
 </script>
@@ -40,7 +44,7 @@ function isActive(name) {
         <div class="brand-mark">NO</div>
         <div>
           <div class="brand-name">NeuOps</div>
-          <div class="brand-sub">AI 运维工单 · Master</div>
+          <div class="brand-sub">节点与实验 · Master</div>
         </div>
       </div>
 

@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 WEB_DIR = Path(__file__).resolve().parents[2] / "web"
-STATIC_DIR = WEB_DIR.parent / "src" / "neuops" / "master" / "static"
+DIST_DIR = WEB_DIR / "dist"
 
 
 def test_api_js_smoke():
@@ -33,9 +33,20 @@ def test_api_js_smoke():
     )
 
 
+def test_time_formatting_accepts_worker_and_sub2api_dates():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node 不可用")
+    result = subprocess.run(
+        [node, str(WEB_DIR / "test" / "utils.test.mjs")],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_built_bundle_sends_content_type():
     """构建产物必须把 Content-Type 写到 fetch init 的 headers 上。"""
-    bundles = sorted(STATIC_DIR.glob("assets/*.js"))
+    bundles = sorted(DIST_DIR.glob("assets/*.js"))
     if not bundles:
         pytest.skip("无构建产物（先 cd web && npm run build）")
     for bundle in bundles:

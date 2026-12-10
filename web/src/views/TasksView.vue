@@ -82,6 +82,7 @@ const form = reactive({
   deviceNum: 1,
   priority: 0,
   estTime: '',
+  timeoutSeconds: '',
   command: '',
   targetType: 'host',
   container: '',
@@ -116,7 +117,7 @@ function buildTarget() {
 }
 
 function buildBody(command) {
-  return {
+  const body = {
     node_id: selectedNodeId.value,
     command,
     cpu: form.cpu,
@@ -128,6 +129,13 @@ function buildBody(command) {
     priority: form.priority,
     target: buildTarget(),
   }
+  const timeoutSeconds = Number(form.timeoutSeconds)
+  if (form.timeoutSeconds !== '' && Number.isFinite(timeoutSeconds) && timeoutSeconds > 0) {
+    body.timeout = timeoutSeconds
+  } else if (form.timeoutSeconds !== '') {
+    throw new Error('执行超时必须是大于 0 的秒数')
+  }
+  return body
 }
 
 async function submitCommand() {
@@ -493,6 +501,11 @@ onBeforeUnmount(() => {
                 <label class="field-label">预估耗时 <span class="field-hint">min</span></label>
                 <input v-model="form.estTime" type="number" min="0" class="input"
                        placeholder="选填">
+              </div>
+              <div class="field" style="width:130px">
+                <label class="field-label">任务级超时 <span class="field-hint">秒，选填；仍受节点上限</span></label>
+                <input v-model="form.timeoutSeconds" type="number" min="1" step="1" class="input"
+                       placeholder="不限">
               </div>
             </div>
 

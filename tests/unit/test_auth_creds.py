@@ -67,7 +67,7 @@ def env(tmp_path, monkeypatch):
 
 def test_register_success_and_auto_login(env):
     client = env["client"]
-    resp = client.post("/auth/register", json={
+    resp = client.post("/api/auth/register", json={
         "username": "charlie", "password": "charlie1",
         "email": "charlie@example.com",
     })
@@ -75,13 +75,13 @@ def test_register_success_and_auto_login(env):
     assert resp.get_json()["user"]["role"] == "user"
     assert resp.get_json()["user"]["email"] == "charlie@example.com"
 
-    me = client.get("/auth/me")
+    me = client.get("/api/auth/me")
     assert me.status_code == 200
     assert me.get_json()["user"]["username"] == "charlie"
 
 
 def test_register_duplicate_username(env):
-    resp = env["client"].post("/auth/register", json={
+    resp = env["client"].post("/api/auth/register", json={
         "username": "alice", "password": "x1234",
         "email": "alice2@example.com",
     })
@@ -91,25 +91,25 @@ def test_register_duplicate_username(env):
 def test_register_validation(env):
     client = env["client"]
     # 2 位用户名合法（与管理员建号规则一致）
-    assert client.post("/auth/register", json={
+    assert client.post("/api/auth/register", json={
         "username": "li", "password": "x1234",
         "email": "li@example.com",
     }).status_code == 201
     # 1 位太短
-    assert client.post("/auth/register", json={
+    assert client.post("/api/auth/register", json={
         "username": "a", "password": "x1234",
         "email": "a@example.com",
     }).status_code == 400
-    assert client.post("/auth/register", json={
+    assert client.post("/api/auth/register", json={
         "username": "valid_name", "password": "123",
         "email": "valid@example.com",
     }).status_code == 400
-    assert client.post("/auth/register", json={
+    assert client.post("/api/auth/register", json={
         "username": "bad name!", "password": "x1234",
         "email": "bad@example.com",
     }).status_code == 400
     # 邮箱必填且格式正确
-    assert client.post("/auth/register", json={
+    assert client.post("/api/auth/register", json={
         "username": "no_mail", "password": "x1234",
     }).status_code == 400
 
@@ -117,8 +117,8 @@ def test_register_validation(env):
 def test_register_can_be_disabled(env, monkeypatch):
     monkeypatch.setenv("NEU_BOX_ALLOW_REGISTRATION", "0")
     client = env["client"]
-    assert client.get("/auth/register").get_json() == {"allowed": False}
-    assert client.post("/auth/register",
+    assert client.get("/api/auth/register").get_json() == {"allowed": False}
+    assert client.post("/api/auth/register",
                        json={"username": "dave", "password": "x1234"}
                        ).status_code == 403
 
@@ -131,7 +131,7 @@ def _save_cred(client, node_name, username, password=None):
     body = {"username": username}
     if password is not None:
         body["password"] = password
-    return client.put(f"/auth/credentials/{node_name}", json=body)
+    return client.put(f"/api/auth/credentials/{node_name}", json=body)
 
 
 def test_credentials_save_and_list_hides_password(env):
@@ -139,7 +139,7 @@ def test_credentials_save_and_list_hides_password(env):
     _login(client, "alice")
     assert _save_cred(client, NODE_NAME, "al", "nodepw123").status_code == 200
 
-    creds = client.get("/auth/credentials").get_json()["credentials"]
+    creds = client.get("/api/auth/credentials").get_json()["credentials"]
     assert creds == [{
         "node_name": NODE_NAME,
         "username": "al",
@@ -155,12 +155,12 @@ def test_credentials_reveal_owner_only(env):
     _login(client, "alice")
     _save_cred(client, NODE_NAME, "al", "nodepw123")
 
-    resp = client.get(f"/auth/credentials/{NODE_NAME}/password")
+    resp = client.get(f"/api/auth/credentials/{NODE_NAME}/password")
     assert resp.get_json() == {"password": "nodepw123"}
 
     # bob 没有该节点凭据 → 404
     _login(client, "bob")
-    assert client.get(f"/auth/credentials/{NODE_NAME}/password").status_code == 404
+    assert client.get(f"/api/auth/credentials/{NODE_NAME}/password").status_code == 404
 
 
 def test_credentials_update_username_keeps_password(env):
@@ -170,12 +170,12 @@ def test_credentials_update_username_keeps_password(env):
 
     # 不带 password → 保持旧密码
     _save_cred(client, NODE_NAME, "al2")
-    assert client.get(f"/auth/credentials/{NODE_NAME}/password").get_json() \
+    assert client.get(f"/api/auth/credentials/{NODE_NAME}/password").get_json() \
         == {"password": "nodepw123"}
 
     # 空串 → 清除
     _save_cred(client, NODE_NAME, "al2", "")
-    assert client.get(f"/auth/credentials/{NODE_NAME}/password").get_json() \
+    assert client.get(f"/api/auth/credentials/{NODE_NAME}/password").get_json() \
         == {"password": None}
 
 
@@ -185,15 +185,15 @@ def test_credentials_per_user_isolation(env):
     _save_cred(client, NODE_NAME, "al", "nodepw123")
 
     _login(client, "bob")
-    assert client.get("/auth/credentials").get_json()["credentials"] == []
+    assert client.get("/api/auth/credentials").get_json()["credentials"] == []
 
 
 def test_credentials_delete(env):
     client = env["client"]
     _login(client, "alice")
     _save_cred(client, NODE_NAME, "al", "nodepw123")
-    assert client.delete(f"/auth/credentials/{NODE_NAME}").status_code == 200
-    assert client.delete(f"/auth/credentials/{NODE_NAME}").status_code == 404
+    assert client.delete(f"/api/auth/credentials/{NODE_NAME}").status_code == 200
+    assert client.delete(f"/api/auth/credentials/{NODE_NAME}").status_code == 404
 
 
 def test_credentials_rejects_bad_username(env):
@@ -211,7 +211,7 @@ def test_submit_uses_credential_username(env):
     _login(client, "alice")
     _save_cred(client, NODE_NAME, "al", "nodepw123")
 
-    resp = client.post("/tasks", json={
+    resp = client.post("/api/tasks", json={
         "node_id": NODE_ID, "command": "echo hello", "user_id": "spoofed"})
     assert resp.status_code == 202
     assert worker.submitted[-1]["user_id"] == "al"
@@ -224,7 +224,7 @@ def test_submit_uses_credential_username(env):
 def test_submit_without_credential_uses_webui_username(env):
     client, worker = env["client"], env["worker"]
     _login(client, "alice")
-    resp = client.post("/tasks", json={"node_id": NODE_ID,
+    resp = client.post("/api/tasks", json={"node_id": NODE_ID,
                                        "command": "echo hi"})
     assert resp.status_code == 202
     assert worker.submitted[-1]["user_id"] == "alice"
@@ -244,16 +244,16 @@ def test_my_queue_includes_credential_label(env):
     _save_cred(client, NODE_NAME, "al")
 
     # 单节点视图：alice 的任务 = alice + al
-    queue = client.get(f"/tasks/mine?node_id={NODE_ID}").get_json()["queue"]
+    queue = client.get(f"/api/tasks/mine?node_id={NODE_ID}").get_json()["queue"]
     assert {t["task_id"] for t in queue} == {"t-alice", "t-al"}
 
     # 聚合视图
-    agg = client.get("/tasks/mine").get_json()
+    agg = client.get("/api/tasks/mine").get_json()
     assert agg["total"] == 2
 
     # bob 看不到 al 的任务
     _login(client, "bob")
-    queue = client.get(f"/tasks/mine?node_id={NODE_ID}").get_json()["queue"]
+    queue = client.get(f"/api/tasks/mine?node_id={NODE_ID}").get_json()["queue"]
     assert {t["task_id"] for t in queue} == {"t-bob"}
 
 
@@ -262,14 +262,14 @@ def test_delete_uses_credential_label(env):
     _add_cred_labeled_task(worker)
 
     _login(client, "bob")
-    resp = client.delete("/tasks",
+    resp = client.delete("/api/tasks",
                          json={"node_id": NODE_ID, "task_ids": ["t-al"]})
     assert resp.status_code == 403
     assert worker.deleted == []
 
     _login(client, "alice")
     _save_cred(client, NODE_NAME, "al")
-    resp = client.delete("/tasks",
+    resp = client.delete("/api/tasks",
                          json={"node_id": NODE_ID, "task_ids": ["t-al"]})
     assert resp.status_code == 200
     assert worker.deleted == [["t-al"]]
@@ -280,12 +280,12 @@ def test_log_uses_credential_label(env):
     _add_cred_labeled_task(worker)
 
     _login(client, "bob")
-    resp = client.get(f"/tasks/t-al/log?node_id={NODE_ID}")
+    resp = client.get(f"/api/tasks/t-al/log?node_id={NODE_ID}")
     assert resp.status_code == 403
 
     _login(client, "alice")
     _save_cred(client, NODE_NAME, "al")
-    resp = client.get(f"/tasks/t-al/log?node_id={NODE_ID}")
+    resp = client.get(f"/api/tasks/t-al/log?node_id={NODE_ID}")
     assert resp.status_code == 200
 
 
@@ -293,7 +293,7 @@ def test_admin_sees_all_labels(env):
     client, worker = env["client"], env["worker"]
     _add_cred_labeled_task(worker)
     _login(client, "root")
-    queue = client.get(f"/tasks?node_id={NODE_ID}").get_json()["queue"]
+    queue = client.get(f"/api/tasks?node_id={NODE_ID}").get_json()["queue"]
     assert {t["task_id"] for t in queue} == {"t-alice", "t-bob", "t-al"}
 
 
@@ -305,7 +305,7 @@ def test_old_user_can_add_email_and_login_with_code(env, monkeypatch):
     client = env["client"]
     _login(client, "alice")
 
-    resp = client.put("/auth/email", json={"email": "alice@example.com"})
+    resp = client.put("/api/auth/email", json={"email": "alice@example.com"})
     assert resp.status_code == 200, resp.get_json()
     assert resp.get_json()["user"]["email"] == "alice@example.com"
 
@@ -316,34 +316,34 @@ def test_old_user_can_add_email_and_login_with_code(env, monkeypatch):
         captured.update(email=email, code=code, ttl=ttl)
 
     monkeypatch.setattr(auth_module, "send_login_code", fake_send)
-    client.post("/auth/logout")
+    client.post("/api/auth/logout")
 
-    resp = client.post("/auth/email-code", json={"email": "alice@example.com"})
+    resp = client.post("/api/auth/email-code", json={"email": "alice@example.com"})
     assert resp.status_code == 200, resp.get_json()
     assert captured["email"] == "alice@example.com"
     assert len(captured["code"]) == 6
 
-    resp = client.post("/auth/email-login", json={
+    resp = client.post("/api/auth/email-login", json={
         "email": "alice@example.com", "code": captured["code"],
     })
     assert resp.status_code == 200, resp.get_json()
     assert resp.get_json()["user"]["username"] == "alice"
-    me = client.get("/auth/me")
+    me = client.get("/api/auth/me")
     assert me.get_json()["user"]["email_verified_at"]
 
 
 def test_email_code_login_rejects_wrong_code(env, monkeypatch):
     client = env["client"]
     _login(client, "alice")
-    client.put("/auth/email", json={"email": "alice@example.com"})
-    client.post("/auth/logout")
+    client.put("/api/auth/email", json={"email": "alice@example.com"})
+    client.post("/api/auth/logout")
 
     from neuops.master.api import auth as auth_module
     monkeypatch.setattr(auth_module, "send_login_code",
                         lambda email, code, ttl: None)
-    assert client.post("/auth/email-code",
+    assert client.post("/api/auth/email-code",
                        json={"email": "alice@example.com"}).status_code == 200
-    resp = client.post("/auth/email-login", json={
+    resp = client.post("/api/auth/email-login", json={
         "email": "alice@example.com", "code": "000000",
     })
     assert resp.status_code == 401
@@ -355,7 +355,7 @@ def test_email_code_request_does_not_reveal_unknown_email(env, monkeypatch):
     called = []
     monkeypatch.setattr(auth_module, "send_login_code",
                         lambda *args: called.append(args))
-    resp = client.post("/auth/email-code",
+    resp = client.post("/api/auth/email-code",
                        json={"email": "nobody@example.com"})
     assert resp.status_code == 200
     assert called == []
