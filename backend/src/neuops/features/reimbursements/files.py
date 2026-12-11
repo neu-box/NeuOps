@@ -23,7 +23,7 @@ from neuops.config import env_int
 from neuops.infra.paths import reimbursements_dir
 
 DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024
-DEFAULT_MAX_ATTACHMENTS = 10
+DEFAULT_MAX_ATTACHMENTS = 20
 
 _CONTENT_TYPES = {
     "pdf": "application/pdf",

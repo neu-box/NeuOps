@@ -205,8 +205,8 @@ onMounted(() => {
       <div class="card-body">
         <div class="filter-grid">
           <div class="field">
-            <label class="field-label">姓名 / 学号 / 事项关键字</label>
-            <input v-model="filters.q" class="input" placeholder="姓名、学号或标题"
+            <label class="field-label">关键字</label>
+            <input v-model="filters.q" class="input" placeholder="姓名、学号、项目组或标题"
                    @input="onSearch" @keyup.enter="applyFilter">
           </div>
           <div class="field">
@@ -274,6 +274,7 @@ onMounted(() => {
               <tr>
                 <th>费用日期</th>
                 <th>姓名 / 事项</th>
+                <th>项目组</th>
                 <th>类别</th>
                 <th class="num">金额 (CNY)</th>
                 <th>状态</th>
@@ -290,6 +291,7 @@ onMounted(() => {
                   <div style="font-weight:600">{{ row.title || '（未填写事项）' }}</div>
                   <div class="text-3 small">{{ row.name || '（未填写姓名）' }} · {{ row.student_id || '未填写学号' }}</div>
                 </td>
+                <td>{{ row.project_group || '—' }}</td>
                 <td>{{ row.category || '—' }}</td>
                 <td class="num mono">{{ row.amount }}</td>
                 <td>

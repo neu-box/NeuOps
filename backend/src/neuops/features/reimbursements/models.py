@@ -17,6 +17,7 @@ ATTACHMENT_LABELS = {
 _TEXT_FIELDS = {
     "name": ("姓名", 64),
     "student_id": ("学号", 64),
+    "project_group": ("项目组", 64),
     "title": ("事项/标题", 200),
     "category": ("类别", 64),
     "invoice_number": ("发票号", 128),
@@ -134,6 +135,8 @@ def require_submittable(record: dict, attachments=()) -> None:
         missing.append("姓名")
     if not record.get("student_id"):
         missing.append("学号")
+    if not record.get("project_group"):
+        missing.append("项目组")
     if not record["title"]:
         missing.append("事项/标题")
     if int(record["amount_cents"]) <= 0:

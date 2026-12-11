@@ -57,6 +57,7 @@ export function useReimbursementEditor({
   const form = reactive({
     name: '',
     student_id: '',
+    project_group: '',
     title: '',
     amount: '',
     expense_date: '',
@@ -101,6 +102,7 @@ export function useReimbursementEditor({
     record.value = data
     form.name = data.name || ''
     form.student_id = data.student_id || ''
+    form.project_group = data.project_group || ''
     form.title = data.title || ''
     form.amount = data.amount || ''
     form.expense_date = data.expense_date || ''
@@ -111,7 +113,7 @@ export function useReimbursementEditor({
 
   function resetForm() {
     Object.assign(form, {
-      name: '', student_id: '', title: '', amount: '', expense_date: '',
+      name: '', student_id: '', project_group: '', title: '', amount: '', expense_date: '',
       category: '', invoice_number: '', note: '',
     })
   }
@@ -198,6 +200,7 @@ export function useReimbursementEditor({
     return {
       name: form.name,
       student_id: form.student_id,
+      project_group: form.project_group,
       title: form.title,
       amount: form.amount,
       expense_date: form.expense_date,
@@ -222,6 +225,7 @@ export function useReimbursementEditor({
     const missing = []
     if (!form.name.trim()) missing.push('姓名')
     if (!form.student_id.trim()) missing.push('学号')
+    if (!form.project_group.trim()) missing.push('项目组')
     if (!form.title.trim()) missing.push('事项/标题')
     const amount = Number(form.amount)
     if (!form.amount.trim() || !Number.isFinite(amount) || amount <= 0) {

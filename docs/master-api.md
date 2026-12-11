@@ -147,7 +147,7 @@ owner 字段被忽略。普通用户只能读取/修改/删除本人记录（已
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/reimbursements` | 分页列表 + 当前筛选的金额汇总 + `limits` |
-| POST | `/api/reimbursements` | 创建草稿（上传材料后 PUT 提交） `{name,student_id,title,amount,expense_date,category,invoice_number,note,status}`，响应含 `limits` |
+| POST | `/api/reimbursements` | 创建草稿（上传材料后 PUT 提交） `{name,student_id,project_group,title,amount,expense_date,category,invoice_number,note,status}`，响应含 `limits` |
 | GET | `/api/reimbursements/<id>` | 详情（本人或管理员）+ `limits` |
 | PUT | `/api/reimbursements/<id>` | 更新（仅本人；已提交仍可改） |
 | DELETE | `/api/reimbursements/<id>` | 删除（仅本人；清理附件文件） |
@@ -158,10 +158,11 @@ owner 字段被忽略。普通用户只能读取/修改/删除本人记录（已
 | GET | `/api/reimbursements/<id>/attachments/<aid>/file` | 附件读取（本人或管理员）；图片 inline，PDF 默认下载 |
 | DELETE | `/api/reimbursements/<id>/attachments/<aid>` | 删除附件（仅本人） |
 
-提交时必填姓名、学号、事项、正金额、费用日期，且需发票和支付凭证各至少一份。
+提交时必填姓名、学号、项目组、事项、正金额、费用日期，且需发票和支付凭证各至少一份。
 `category=差旅` 另需 `travel_approval`，`category=交通` 另需 `itinerary`。
 草稿允许不完整；已提交记录不能删除最后一份必填附件，可先上传替换文件。
-CSV/ZIP 清单包含学号。登录后通过 `/api/reimbursements/examples/travel-approval.doc`
+项目组为自由文本（如 agent组、infra组、db组），最长 64 个字符；关键字检索包含项目组。
+CSV/ZIP 清单包含学号和项目组。登录后通过 `/api/reimbursements/examples/travel-approval.doc`
 下载 Word 范例，`travel-approval.png` 查看示例图片。
 
 ZIP 导出与列表使用同一套筛选/权限（普通用户仅本人，管理员可用 `user_id`
@@ -175,7 +176,7 @@ attachment`、`Cache-Control: private, no-store`。任一附件缺失或不可�
 409 JSON 错误（包含记录/附件信息），不会静默遗漏文件；浏览器应在新页打开
 下载链接，以便显示该错误而不是把 JSON 当成 ZIP。
 
-附件限制默认单文件 10 MiB、每条记录 10 个，可通过
+附件限制默认单文件 10 MiB、每条记录 20 个，可通过
 `NEU_BOX_REIMBURSEMENT_MAX_FILE_BYTES` /
 `NEU_BOX_REIMBURSEMENT_MAX_ATTACHMENTS` 调整。服务端只按真实文件签名接受
 PDF/JPEG/PNG/WebP；`travel_approval` 另接受 Word（强制下载），拒绝 SVG/HTML 及伪装扩展名；文件保存在私有目录
@@ -198,6 +199,10 @@ PDF/JPEG/PNG/WebP；`travel_approval` 另接受 Word（强制下载），拒绝 
 撤销准入立即阻断 NeuOps 访问，但保留映射数据。该字段不会撤销上游已发 Key。
 
 所有接口仅 Admin 或本人可访问；上游管理/用户 token 不返回浏览器。
+
+首次创建专属上游账户时显式设置 `balance`，初始值默认 `999999999`，
+可用 `NEUOPS_SUB2API_INITIAL_BALANCE` 调整为非负有限值（上限 `999999999999`）。
+已有映射的账户不会因访问、刷新或更改默认值而自动补充余额；可由管理员调整。
 
 ### 个人账户与 Key（登录 + 准入）
 
@@ -267,7 +272,7 @@ PDF/JPEG/PNG/WebP；`travel_approval` 另接受 Word（强制下载），拒绝 
 
 ```json
 {"status":"ok","service":"neuops","role":"master","api_version":2,
- "version":"0.2.0","schema_version":11}
+ "version":"0.2.0","schema_version":12}
 ```
 
 ## 与 worker 的兼容

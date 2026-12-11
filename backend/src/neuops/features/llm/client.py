@@ -209,6 +209,16 @@ class Sub2APIClient:
             raise Sub2APIError("sub2api 更新用户响应格式不兼容")
         return data
 
+    def admin_set_user_balance(self, token: str, user_id: int,
+                               balance: float) -> dict[str, Any]:
+        data = self._request(
+            "POST", f"admin/users/{int(user_id)}/balance", token=token,
+            json_body={"balance": balance, "operation": "set"},
+        )
+        if not isinstance(data, dict):
+            raise Sub2APIError("sub2api 更新余额响应格式不兼容")
+        return data
+
     def admin_list_groups(
         self, token: str, *, page: int = 1, page_size: int = 100,
     ) -> dict[str, Any]:

@@ -126,6 +126,7 @@ function makeRecord(overrides = {}) {
     status: 'draft',
     name: '',
     student_id: '',
+    project_group: '',
     title: '',
     amount: '0.00',
     expense_date: '',
@@ -249,6 +250,10 @@ try {
     assert.equal(state.createCalls, 0)
     view.state().form.student_id = '001234567'
     await view.state().save('submitted')
+    assert.match(view.state().errorMsg, /项目组/)
+    assert.equal(state.createCalls, 0)
+    view.state().form.project_group = 'infra组'
+    await view.state().save('submitted')
     assert.match(view.state().errorMsg, /发票.*支付凭证.*行程单/)
     view.state().addFiles([makeFile('invoice.png')])
     view.state().uploadKind = 'payment'
@@ -266,6 +271,8 @@ try {
     await view.state().save('submitted')
     assert.equal(state.record.status, 'submitted')
     assert.equal(state.record.student_id, '001234567')
+    assert.equal(state.record.project_group, 'infra组')
+    assert.equal(state.createBodies[0].project_group, 'infra组')
     assert.deepEqual(state.uploadCalls.map(call => call.kind), ['invoice', 'payment', 'travel_approval'])
     view.unmount()
   }
@@ -279,7 +286,7 @@ try {
     const view = mount('../src/features/reimbursements/pages/ReimbursementDetailView.vue', { route, api, store })
     await flush()
     Object.assign(view.state().form, {
-      name: '张三', student_id: '001234567', title: '会议差旅', amount: '12.50',
+      name: '张三', student_id: '001234567', project_group: 'agent组', title: '会议差旅', amount: '12.50',
       expense_date: '2026-01-02',
     })
     view.state().addFiles([
@@ -362,7 +369,7 @@ try {
     await flush()
     assert.equal(view.state().record.id, 'r1')
     Object.assign(view.state().form, {
-      name: '张三', student_id: '001234567', title: '已提交记录', amount: '5.00',
+      name: '张三', student_id: '001234567', project_group: 'agent组', title: '已提交记录', amount: '5.00',
       expense_date: '2026-01-03',
     })
     state.deferredUpload = { reject: false }
@@ -397,7 +404,7 @@ try {
     const view = mount('../src/features/reimbursements/pages/ReimbursementDetailView.vue', { route, api, store })
     await flush()
     Object.assign(view.state().form, {
-      name: '张三', student_id: '001234567', title: '已提交补附件', amount: '8.00',
+      name: '张三', student_id: '001234567', project_group: 'agent组', title: '已提交补附件', amount: '8.00',
       expense_date: '2026-01-04',
     })
     view.state().addFiles([

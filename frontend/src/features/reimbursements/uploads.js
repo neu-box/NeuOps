@@ -7,7 +7,7 @@
 
 export const DEFAULT_LIMITS = Object.freeze({
   max_file_bytes: 10 * 1024 * 1024,
-  max_attachments: 10,
+  max_attachments: 20,
 })
 
 export const ACCEPT_ATTRIBUTE = '.pdf,.jpg,.jpeg,.png,.webp,'

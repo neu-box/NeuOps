@@ -71,6 +71,7 @@ def _record(**overrides):
     data = {
         "name": "张三",
         "student_id": "001234567",
+        "project_group": "agent组",
         "title": "差旅报销",
         "amount": "123.45",
         "expense_date": "2026-01-15",
@@ -287,7 +288,7 @@ def test_amount_precision_and_submit_validation(env):
         response = client.post(
             "/api/reimbursements", json=_record(amount=amount))
         assert response.status_code == 400, amount
-    for field in ("name", "student_id", "title", "amount", "expense_date"):
+    for field in ("name", "student_id", "project_group", "title", "amount", "expense_date"):
         data = _record(status="submitted")
         data[field] = "" if field != "amount" else "0"
         assert client.post(
@@ -710,3 +711,34 @@ def test_travel_approval_word_and_examples(env, tmp_path, monkeypatch):
     assert _upload(client, record['id'], buffer.getvalue(), '审批表.docx', kind='travel_approval').status_code == 201
     members = _zip_members(client.get('/api/reimbursements/export.zip').data)
     assert any('/因公出差审批表/' in name for name in members)
+
+
+def test_project_group_required_persisted_searchable_and_exported(env):
+    client = env['client']
+    _login(client, 'alice')
+    record = _create(client, category='办公', project_group='')
+    url = f"/api/reimbursements/{record['id']}"
+    assert record['project_group'] == ''  # Drafts may be incomplete.
+    _upload(client, record['id'])
+    _upload(client, record['id'], kind='payment')
+    response = client.put(url, json={'status': 'submitted'})
+    assert response.status_code == 400 and '项目组' in response.get_json()['error']
+    for invalid in (123, 'x' * 65):
+        assert client.put(url, json={'project_group': invalid}).status_code == 400
+    response = client.put(url, json={'project_group': '  infra组  ', 'status': 'submitted'})
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()['reimbursement']['project_group'] == 'infra组'
+    assert client.get(url).get_json()['reimbursement']['project_group'] == 'infra组'
+    assert client.get('/api/reimbursements?q=infra组').get_json()['total'] == 1
+    assert client.get('/api/reimbursements?q=db组').get_json()['total'] == 0
+    assert client.put(url, json={'project_group': '  '}).status_code == 400
+    response = client.put(url, json={'project_group': 'db组'})
+    assert response.status_code == 200
+    assert response.get_json()['reimbursement']['project_group'] == 'db组'
+    listing = client.get('/api/reimbursements?q=db组').get_json()
+    assert listing['reimbursements'][0]['project_group'] == 'db组'
+    exported = client.get('/api/reimbursements/export.csv').data.decode('utf-8-sig')
+    assert list(csv.DictReader(io.StringIO(exported)))[0]['项目组'] == 'db组'
+    zipped = _zip_members(client.get('/api/reimbursements/export.zip').data)
+    manifest = zipped['报账清单.csv'].decode('utf-8-sig')
+    assert list(csv.DictReader(io.StringIO(manifest)))[0]['项目组'] == 'db组'

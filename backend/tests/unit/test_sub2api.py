@@ -134,3 +134,26 @@ def test_create_key_uses_personal_token(monkeypatch):
     assert calls[0][0] == "POST"
     assert calls[0][1].endswith("/api/v1/keys")
     assert calls[0][2]["headers"]["Authorization"] == "Bearer user-token"
+
+
+def test_balance_endpoint_sets_absolute_credit_instead_of_adding(monkeypatch):
+    calls = []
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {'code': 0, 'data': {'id': 2, 'balance': 999999999}}
+
+    def request(self, method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        return Response()
+
+    monkeypatch.setattr(requests.Session, 'request', request)
+    client = Sub2APIClient(Sub2APIConfig(base_url='https://sub2api.example/api/v1'))
+    assert client.admin_set_user_balance('admin-token', 2, 999999999)['balance'] == 999999999
+    method, url, kwargs = calls[0]
+    assert method == 'POST'
+    assert url.endswith('/admin/users/2/balance')
+    assert kwargs['json'] == {'balance': 999999999, 'operation': 'set'}
+    assert kwargs['headers']['Authorization'] == 'Bearer admin-token'

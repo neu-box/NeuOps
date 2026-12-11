@@ -24,7 +24,7 @@ _ZIP_KIND_FOLDERS = {"invoice": "发票", "payment": "支付凭证",
 _ZIP_CHUNK_BYTES = 64 * 1024
 _ZIP_SPOOL_BYTES = 1024 * 1024
 _CSV_HEADER = [
-    "ID", "姓名", "学号", "事项/标题", "金额(CNY)", "费用日期", "类别",
+    "ID", "姓名", "学号", "项目组", "事项/标题", "金额(CNY)", "费用日期", "类别",
     "发票号", "备注", "状态", "提交人", "创建时间", "附件数",
 ]
 
@@ -51,6 +51,7 @@ def csv_text(records: list[dict]) -> str:
             _csv_cell(record["id"]),
             _csv_cell(record.get("name")),
             _csv_cell(record.get("student_id")),
+            _csv_cell(record.get("project_group")),
             _csv_cell(record.get("title")),
             format_cents(record.get("amount_cents", 0)),
             _csv_cell(record.get("expense_date")),

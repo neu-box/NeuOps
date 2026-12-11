@@ -124,6 +124,18 @@ const {
             </div>
 
             <div class="field">
+              <label class="field-label">项目组 <span class="field-hint">提交时必填</span></label>
+              <input v-model="form.project_group" class="input" maxlength="64"
+                     :readonly="!canEdit" list="reimbursement-project-groups"
+                     placeholder="如：agent组、infra组、db组">
+              <datalist id="reimbursement-project-groups">
+                <option value="agent组" />
+                <option value="infra组" />
+                <option value="db组" />
+              </datalist>
+            </div>
+
+            <div class="field">
               <label class="field-label">事项 / 标题 <span class="field-hint">提交时必填</span></label>
               <input v-model="form.title" class="input" maxlength="200"
                      :readonly="!canEdit" placeholder="如：参加学术会议差旅">

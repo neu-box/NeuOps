@@ -41,8 +41,8 @@ def _where(filters: ReimbursementFilter) -> tuple[str, list]:
         pattern = _like_pattern(filters.q)
         clauses.append(
             "(r.name LIKE ? ESCAPE '\\' OR r.title LIKE ? ESCAPE '\\' "
-            "OR r.student_id LIKE ? ESCAPE '\\')")
-        params.extend([pattern, pattern, pattern])
+            "OR r.student_id LIKE ? ESCAPE '\\' OR r.project_group LIKE ? ESCAPE '\\')")
+        params.extend([pattern, pattern, pattern, pattern])
     if filters.status:
         clauses.append("r.status = ?")
         params.append(filters.status)
@@ -165,8 +165,8 @@ class ReimbursementsRepository:
                 "INSERT INTO reimbursements "
                 "(id, user_id, owner_username, name, title, amount_cents, "
                 " expense_date, category, invoice_number, note, status, "
-                " created_at, updated_at, submitted_at, student_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " created_at, updated_at, submitted_at, student_id, project_group) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     record_id, user["id"], user.get("username", ""),
                     record["name"], record["title"], record["amount_cents"],
@@ -175,6 +175,7 @@ class ReimbursementsRepository:
                     now, now,
                     now if record["status"] == "submitted" else None,
                     record["student_id"],
+                    record["project_group"],
                 ),
             )
             conn.commit()
@@ -193,12 +194,12 @@ class ReimbursementsRepository:
             conn.execute(
                 "UPDATE reimbursements SET name=?, title=?, amount_cents=?, "
                 "expense_date=?, category=?, invoice_number=?, note=?, "
-                "status=?, updated_at=?, submitted_at=?, student_id=? WHERE id=?",
+                "status=?, updated_at=?, submitted_at=?, student_id=?, project_group=? WHERE id=?",
                 (
                     record["name"], record["title"], record["amount_cents"],
                     record["expense_date"], record["category"],
                     record["invoice_number"], record["note"], record["status"],
-                    now, submitted_at, record["student_id"], record_id,
+                    now, submitted_at, record["student_id"], record["project_group"], record_id,
                 ),
             )
             conn.commit()

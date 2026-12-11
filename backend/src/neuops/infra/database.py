@@ -59,7 +59,7 @@ REQUIRED_COLUMNS = {
         "id", "base_url", "updated_at",
     ),
     "reimbursements": (
-        "id", "user_id", "owner_username", "name", "student_id", "title",
+        "id", "user_id", "owner_username", "name", "student_id", "project_group", "title",
         "amount_cents", "expense_date", "category", "invoice_number",
         "note", "status", "created_at", "updated_at", "submitted_at",
     ),

@@ -48,7 +48,7 @@ __all__ = [
     "validate_date",
 ]
 
-_TEXT_FIELDS = ("name", "student_id", "title", "category", "invoice_number", "note")
+_TEXT_FIELDS = ("name", "student_id", "project_group", "title", "category", "invoice_number", "note")
 
 
 def _repository() -> ReimbursementsRepository:
@@ -88,6 +88,7 @@ def _normalize(data: dict, base: dict | None = None) -> dict:
     result = dict(base or {
         "name": "",
         "student_id": "",
+        "project_group": "",
         "title": "",
         "amount_cents": 0,
         "expense_date": "",

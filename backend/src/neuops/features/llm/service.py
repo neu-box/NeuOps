@@ -19,8 +19,10 @@ Consequently:
 from __future__ import annotations
 
 import secrets
+import math
 import threading
 import time
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from neuops.config import env_text
@@ -44,6 +46,21 @@ _USER_LOCKS_GUARD = threading.Lock()
 _SERVICE_LOCK = threading.Lock()
 _USER_TOKEN_CACHE: dict[str, tuple[str, float]] = {}
 _USER_TOKEN_GUARD = threading.Lock()
+DEFAULT_INITIAL_BALANCE = 999_999_999
+
+
+def _initial_balance() -> float:
+    """Finite initial credit for newly provisioned dedicated accounts only."""
+    raw = env_text("NEUOPS_SUB2API_INITIAL_BALANCE", str(DEFAULT_INITIAL_BALANCE))
+    message = "NEUOPS_SUB2API_INITIAL_BALANCE 必须是 0 到 999999999999 之间的有限数值"
+    try:
+        value = Decimal(raw)
+    except InvalidOperation as exc:
+        raise ValueError(message) from exc
+    # Stay within sub2api's decimal(20,8) storage; JSON has no infinity value.
+    if not value.is_finite() or value < 0 or value > Decimal("999999999999"):
+        raise ValueError(message)
+    return float(value)
 
 
 class Sub2APINotConnected(Sub2APIError):
@@ -323,8 +340,8 @@ class Sub2APIService:
             allowed["status"] = status
         if "balance" in payload:
             balance = float(payload["balance"])
-            if balance < 0:
-                raise ValueError("balance 不能为负数")
+            if not math.isfinite(balance) or balance < 0:
+                raise ValueError("balance 必须是非负有限数值")
             allowed["balance"] = balance
         if "allowed_groups" in payload:
             groups = payload["allowed_groups"] or []
@@ -336,6 +353,13 @@ class Sub2APIService:
             raise ValueError("没有可更新的字段")
         data = self.client.admin_update_user(
             self.admin_token(), int(user_id), allowed)
+        if "balance" in allowed and data.get("balance") != allowed["balance"]:
+            # Some upstream releases ignore balance in the general user PUT.
+            # Use the explicit set operation; never add credit again on retry.
+            data = self.client.admin_set_user_balance(
+                self.admin_token(), int(user_id), allowed["balance"])
+            if data.get("balance") != allowed["balance"]:
+                raise Sub2APIError("sub2api 未保存请求的账户余额，请检查上游余额设置")
         return _public_upstream_user(data)
 
     def admin_list_groups(self) -> list[dict[str, Any]]:
@@ -411,6 +435,7 @@ class Sub2APIService:
 
             email = self._upstream_email(local_user, force_new=force_new)
             username = str(local_user.get("username") or "").strip()
+            balance = _initial_balance()
             password = secrets.token_urlsafe(32)
             token = self.admin_token()
             try:
@@ -419,6 +444,7 @@ class Sub2APIService:
                     "password": password,
                     "username": username,
                     "role": "user",
+                    "balance": balance,
                 })
             except Sub2APIError as exc:
                 if exc.status_code not in {400, 409}:

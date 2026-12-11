@@ -149,14 +149,17 @@ onMounted(() => { if (enabled.value) load() })
     </div>
 
     <template v-else>
-      <div class="stat-grid" v-if="account">
+      <div class="stat-grid account-stats" v-if="account">
         <div class="stat">
           <div class="stat-label">上游账户</div>
           <div class="stat-value mono account-email" :title="account.email">{{ account.email || '—' }}</div>
         </div>
         <div class="stat">
           <div class="stat-label">余额</div>
-          <div class="stat-value">${{ Number(account.balance || 0).toFixed(2) }}</div>
+          <div class="stat-value account-balance"
+               :title="`$${Number(account.balance || 0).toFixed(2)}`">
+            ${{ Number(account.balance || 0).toFixed(2) }}
+          </div>
         </div>
         <div class="stat">
           <div class="stat-label">并发额度</div>
@@ -307,6 +310,14 @@ onMounted(() => { if (enabled.value) load() })
 </template>
 
 <style scoped>
+.account-stats {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+}
 .stat-grid > .stat { min-width: 0; }
 .stat .account-email { font-size: 16px; overflow-wrap: anywhere; }
+.stat .account-balance {
+  font-size: clamp(16px, 1.8vw, 20px);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
 </style>

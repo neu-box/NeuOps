@@ -82,6 +82,11 @@ function telemetryNote(node) {
 }
 
 function deviceStateClass(card) {
+  if (card?.protected === true) {
+    if (card?.protected_idle === true) return 'protected-idle'
+    if (card?.protected_idle === false) return 'protected-busy'
+    return 'unknown'
+  }
   if (card?.scheduler_free === true) return 'free'
   if (card?.scheduler_free === false) return 'busy'
   return 'unknown'
@@ -153,7 +158,7 @@ function deviceStateClass(card) {
                :key="'dt-' + node.node_id + '-' + card.minor"
                class="dt-card">
             <div class="dt-top">
-              <span class="dt-name">卡{{ card.minor }}</span>
+              <span class="dt-name">卡{{ card.minor }}<span v-if="card.numa_node != null" class="dt-numa"> · NUMA {{ card.numa_node }}</span></span>
               <span class="dt-state" :class="deviceStateClass(card)">
                 {{ deviceTelemetryState(card) }}
               </span>

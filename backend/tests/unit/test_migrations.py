@@ -27,14 +27,15 @@ from neuops.infra.database import (
     [
         (
             MASTER_MIGRATIONS, MASTER_COLUMNS, MASTER_INDEXES,
-            (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11),
+            (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12),
             [(1, "initial"), (2, "user_system"),
              (3, "node_credentials_password"),
              (4, "ops_tickets"), (5, "user_email"),
              (6, "sub2api_integration"), (7, "sub2api_access"),
              (8, "sub2api_service_settings"),
              (9, "reimbursements"), (10, "task_submission_scripts"),
-             (11, "reimbursement_requirements")],
+             (11, "reimbursement_requirements"),
+             (12, "reimbursement_project_group")],
         ),
     ],
 )
@@ -279,7 +280,7 @@ def test_legacy_v1_database_can_be_adopted_with_legacy_schema(tmp_path):
         legacy_indexes=LEGACY_REQUIRED_INDEXES,
     )
     assert status.state == "current"
-    assert status.current == 11
+    assert status.current == 12
     with sqlite3.connect(database) as conn:
         tables = {
             row[0] for row in conn.execute(
@@ -293,7 +294,7 @@ def test_legacy_v1_database_can_be_adopted_with_legacy_schema(tmp_path):
     assert "sub2api_user_links" in tables
     assert "sub2api_service_settings" in tables
     assert "reimbursements" in tables
-    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 
 
 def test_existing_ops_schema_and_data_remain_after_feature_removal(tmp_path):
@@ -320,7 +321,7 @@ def test_existing_ops_schema_and_data_remain_after_feature_removal(tmp_path):
         MASTER_INDEXES,
     )
     assert status.state == "current"
-    assert status.current == 11
+    assert status.current == 12
     with sqlite3.connect(database) as conn:
         title = conn.execute(
             "SELECT title FROM ops_tickets WHERE id='legacy-ticket'"
@@ -386,7 +387,7 @@ def test_migration_0009_preserves_existing_experiment_data(
 
         after = migrate_database(
             database, MASTER_MIGRATIONS, MASTER_COLUMNS, MASTER_INDEXES)
-        assert after.current == 11
+        assert after.current == 12
         with sqlite3.connect(database) as conn:
             experiment = conn.execute(
                 "SELECT title, created_by, folder_id FROM experiments "
@@ -404,7 +405,7 @@ def test_migration_0009_preserves_existing_experiment_data(
         assert experiment == ("历史实验", "alice", "folder-old")
         assert folder == ("历史文件夹",)
         assert {"experiments", "folders", "reimbursements"} <= tables
-        assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     finally:
         sys.path[:] = [
             path for path in sys.path if path != str(tmp_path)
@@ -460,7 +461,7 @@ def test_migration_0011_preserves_attachment_metadata_and_cascade(tmp_path, monk
     for resource in importlib.resources.files(MASTER_MIGRATIONS).iterdir():
         if resource.name[:4].isdigit() and int(resource.name[:4]) <= 10:
             (package / resource.name).write_bytes(resource.read_bytes())
-    columns = {table: tuple(c for c in cols if not (table == 'reimbursements' and c == 'student_id'))
+    columns = {table: tuple(c for c in cols if not (table == 'reimbursements' and c in {'student_id', 'project_group'}))
                for table, cols in MASTER_COLUMNS.items()}
     monkeypatch.syspath_prepend(str(tmp_path))
     database = tmp_path / 'existing.db'
@@ -470,10 +471,10 @@ def test_migration_0011_preserves_attachment_metadata_and_cascade(tmp_path, monk
         conn.execute("INSERT INTO reimbursements (id, user_id, name, title, amount_cents, status, created_at, updated_at) VALUES ('r1', 'u1', '张三', '旧记录', 12345, 'submitted', 1, 2)")
         conn.execute("INSERT INTO reimbursement_attachments VALUES ('a1', 'r1', 'invoice', 'stored.png', '发票.png', 'image/png', 32, 1)")
     migrated = migrate_database(database, MASTER_MIGRATIONS, MASTER_COLUMNS, MASTER_INDEXES)
-    assert migrated.current == 11
+    assert migrated.current == 12
     with sqlite3.connect(database) as conn:
         conn.execute('PRAGMA foreign_keys=ON')
-        assert conn.execute('SELECT name, amount_cents, status, student_id FROM reimbursements').fetchone() == ('张三', 12345, 'submitted', '')
+        assert conn.execute('SELECT name, amount_cents, status, student_id, project_group FROM reimbursements').fetchone() == ('张三', 12345, 'submitted', '', '')
         assert conn.execute('SELECT id, stored_name, original_name FROM reimbursement_attachments').fetchone() == ('a1', 'stored.png', '发票.png')
         assert conn.execute('PRAGMA foreign_key_check').fetchall() == []
         conn.execute("INSERT INTO reimbursement_attachments VALUES ('a2', 'r1', 'itinerary', 'trip.pdf', '行程.pdf', 'application/pdf', 1, 2)")

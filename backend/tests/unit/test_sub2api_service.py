@@ -20,6 +20,7 @@ from neuops.infra.database import (
     REQUIRED_INDEXES,
 )
 from neuops.features.llm.service import (
+    DEFAULT_INITIAL_BALANCE,
     Sub2APIMappingConflict,
     Sub2APIService,
 )
@@ -33,6 +34,7 @@ class FakeClient:
     def __init__(self):
         self.created = []
         self.updated = []
+        self.balance_updates = []
         self.calls = []
         self.next_id = 100
         self.conflict_emails = set()
@@ -61,6 +63,10 @@ class FakeClient:
     def admin_update_user(self, token, user_id, payload):
         self.updated.append((user_id, payload))
         return {"id": user_id, **payload}
+
+    def admin_set_user_balance(self, token, user_id, balance):
+        self.balance_updates.append((user_id, balance))
+        return {"id": user_id, "balance": balance}
 
     def admin_list_groups(self, token):
         return {"items": [{"id": 2, "name": "team", "platform": "openai",
@@ -111,6 +117,7 @@ class FakeClient:
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "test-secret-for-sub2api")
+    monkeypatch.delenv("NEUOPS_SUB2API_INITIAL_BALANCE", raising=False)
     database = tmp_path / "master.db"
     migrate_database(database, MIGRATIONS_PACKAGE, REQUIRED_COLUMNS,
                      REQUIRED_INDEXES)
@@ -147,6 +154,7 @@ def test_lazy_provision_is_idempotent_under_concurrency(env):
     assert len(fake.created) == 1
     assert len({link["upstream_user_id"] for link in links}) == 1
     assert fake.created[0]["email"] == "alice@example.invalid"
+    assert fake.created[0]["balance"] == DEFAULT_INITIAL_BALANCE
     assert fake.passwords["alice@example.invalid"] == fake.created[0]["password"]
     # 专属账户随机密码不是 NeuOps 密码。
     assert fake.created[0]["password"] != "pass1234"
@@ -154,6 +162,45 @@ def test_lazy_provision_is_idempotent_under_concurrency(env):
     stored = env["store"].get_link(alice["id"])
     assert stored["state"] == "active"
     assert "password_enc" in stored and stored["password_enc"]
+
+
+@pytest.mark.parametrize("amount", ["0", "123.45"])
+def test_initial_balance_is_configurable_and_only_applied_on_creation(env, monkeypatch, amount):
+    monkeypatch.setenv("NEUOPS_SUB2API_INITIAL_BALANCE", amount)
+    service, fake, alice = env["service"], env["fake"], env["alice"]
+    link = service.ensure_user_link(alice)
+    assert fake.created[0]["balance"] == float(amount)
+    monkeypatch.setenv("NEUOPS_SUB2API_INITIAL_BALANCE", "999999999")
+    assert service.ensure_user_link(alice)["upstream_user_id"] == link["upstream_user_id"]
+    assert len(fake.created) == 1
+    assert fake.updated == []
+
+
+@pytest.mark.parametrize("amount", ["", "-1", "NaN", "Infinity", "1e1000", "1000000000000", "invalid"])
+def test_invalid_initial_balance_fails_before_provisioning(env, monkeypatch, amount):
+    monkeypatch.setenv("NEUOPS_SUB2API_INITIAL_BALANCE", amount)
+    with pytest.raises(ValueError, match="INITIAL_BALANCE"):
+        env["service"].ensure_user_link(env["alice"])
+    assert env["fake"].created == []
+    assert env["store"].get_link(env["alice"]["id"]) is None
+
+
+def test_balance_update_uses_explicit_set_when_general_update_ignores_it(env):
+    fake, service = env["fake"], env["service"]
+    fake.admin_update_user = lambda token, uid, payload: {"id": uid, "balance": 0}
+    assert service.admin_update_user(2, {"balance": 999999999})["balance"] == 999999999
+    assert fake.balance_updates == [(2, 999999999)]
+    fake.admin_set_user_balance = lambda token, uid, balance: {"id": uid, "balance": 0}
+    with pytest.raises(Sub2APIError, match="未保存"):
+        service.admin_update_user(2, {"balance": 999999999})
+
+
+@pytest.mark.parametrize("amount", ["NaN", "Infinity", "-1"])
+def test_balance_update_rejects_invalid_values_before_upstream(env, amount):
+    with pytest.raises(ValueError, match="非负有限"):
+        env["service"].admin_update_user(2, {"balance": amount})
+    assert env["fake"].updated == []
+    assert env["fake"].balance_updates == []
 
 
 def test_access_revocation_blocks_before_upstream_and_keeps_mapping(env):

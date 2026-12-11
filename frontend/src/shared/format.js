@@ -164,6 +164,14 @@ export function deviceUtilizationLabel(card) {
 
 export function deviceTelemetryState(card) {
   if (!card) return '状态未知'
+  if (card.protected === true) {
+    if (Array.isArray(card.reservations) && card.reservations.length) {
+      return '保护池 · 已分配'
+    }
+    if (card.protected_idle === true) return '保护池 · 空闲'
+    if (card.protected_idle === false) return '保护池 · 忙'
+    return '保护池 · 状态未知'
+  }
   if (Array.isArray(card.reservations) && card.reservations.length) {
     return '已预留'
   }
