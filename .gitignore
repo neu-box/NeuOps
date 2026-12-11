@@ -16,3 +16,4 @@ __pycache__/
 *.pytest_cache/
 nohup.out
 tmp/
+.venv-backups/

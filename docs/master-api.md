@@ -1,9 +1,9 @@
 # NeuOps (Master) API
 
-NeuOps 对浏览器前端（Vue SPA，构建产物在 `web/dist/`）暴露的 HTTP JSON
+NeuOps 对浏览器前端（Vue SPA，构建产物在 `frontend/dist/`）暴露的 HTTP JSON
 接口。基础路径：`http://<master-host>:25565`。
 
-**前端与 API 分离**：所有业务 API 固定为 `/api/*`；`/tasks`、`/experiments`、
+**前端与 API 分离**：所有业务 API 固定为 `/api/*`；`/tasks`、`/reimbursements`、
 `/admin/users` 等是 SPA 页面，不再兼作 API，也不使用 `Accept` 头分流。
 
 > Go 客户端（neu_box_goClient）不经过 NeuOps：它直连 worker 的
@@ -14,12 +14,16 @@ NeuOps 对浏览器前端（Vue SPA，构建产物在 `web/dist/`）暴露的 HT
 所有接口要求 session 登录（cookie）。
 
 **权限**：
-- 普通用户：查看/操作自己提交的任务、管理自己的实验与节点凭据；获得
+- 普通用户：查看/操作自己提交的任务、管理自己的报账记录与节点凭据；获得
   `sub2api_enabled` 准入后可管理自己的模型服务账户/密钥。
-- 管理员：额外可删任意任务、管理任意实验、增删节点、用户管理、模型服务
-  连接与上游用户管理；只有管理员能授予/撤销 `sub2api_enabled`。
-- 任务日志（`/api/tasks/<id>/log`、`/api/experiments/log/<id>`）仅任务属主
-  或管理员可看；`NEU_BOX_LOGS_SHARED=1` 对全体登录用户开放。
+- 管理员：额外可删任意任务、查看全体报账记录并筛选/汇总/导出、增删节点、
+  用户管理、模型服务连接与上游用户管理；只有管理员能授予/撤销
+  `sub2api_enabled`。管理员不能修改或删除他人的报账记录。
+- 任务日志（`/api/tasks/<id>/log`）仅任务属主或管理员可看；
+  `NEU_BOX_LOGS_SHARED=1` 仅对普通命令任务放开。只要本地记录有
+  `owner_user_id`，日志/删除归属就以该 NeuOps 用户为准，不会因 metadata.kind
+  或相同节点 OS 用户名回退；共享日志开启但 Worker 明细读取失败、类型不明或
+  是脚本任务时仍拒绝转发。没有本地元数据的旧任务才按 OS 用户名标签判断。
 - 自助注册默认开放（`NEU_BOX_ALLOW_REGISTRATION=1`），仅创建普通用户。
 
 **API 版本**：`/healthz` 和 `/api/healthz` 返回的 `api_version` 当前为 `2`。
@@ -28,8 +32,9 @@ NeuOps 对浏览器前端（Vue SPA，构建产物在 `web/dist/`）暴露的 HT
 ## 旧路径兼容
 
 无页面冲突的旧 API 别名仍可用：`/auth/*` ↔ `/api/auth/*`，
-`/nodes/*` ↔ `/api/nodes/*`。`/tasks`、`/experiments/*`、`/admin/*` 的旧
-API 路径已移除（这些路径现在是 SPA 页面）；旧客户端应迁移到 `/api/*`。
+`/nodes/*` ↔ `/api/nodes/*`。`/tasks`、`/admin/*` 的旧 API 路径已移除
+（这些路径现在是 SPA 页面）；旧客户端应迁移到 `/api/*`。实验 API
+`/api/experiments/*` 与公开上传 URL `/static/uploads/*` 已移除，历史数据保留。
 
 ## 认证
 
@@ -77,7 +82,8 @@ OS 账号；提交任务时以凭据用户名作为 worker 侧 `user_id`（未�
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/tasks` | 提交任务（202 + task_id）；普通任务禁止 `root` |
+| POST | `/api/tasks` | 普通命令 JSON 提交（202 + Worker 原始响应字段，含校验 error）；禁止 `root` |
+| POST | `/api/tasks` | multipart 上传脚本（`file` + `params` JSON + `node_id`）；固定安全响应，禁止 `root` |
 | GET | `/api/tasks?node_id=` | 队列快照（`&mine=1` 时按 user_id 过滤） |
 | GET | `/api/tasks/mine?node_id=` | 单节点「我的任务」 |
 | GET | `/api/tasks/mine` | 跨节点聚合「我的任务」 |
@@ -85,25 +91,96 @@ OS 账号；提交任务时以凭据用户名作为 worker 侧 `user_id`（未�
 | GET | `/api/tasks/<task_id>` | 任务结果（`?node_id=`） |
 | GET | `/api/tasks/<task_id>/log` | 任务日志（属主/管理员） |
 
-`POST /api/tasks` 请求体字段见 neu_box 仓库 `docs/worker-api.md`。
+普通命令 JSON 请求体字段见 neu_box 仓库 `docs/worker-api.md`。命令响应保持
+原有行为：Worker 的 `task_id`、`position`、`queue_position`、`priority`、
+`timeout`、`error` 等字段原样返回。
+
+上传脚本使用 `multipart/form-data`：
+
+- `node_id`：必须手动选择；服务端不会自动选择节点；
+- `file`：UTF-8 Bash 脚本，文件名只作为展示名（`.sh`、`.bash` 或无扩展名），
+  正文最多 32 KiB，拒绝 NUL/非 UTF-8/其他扩展名；CRLF 会归一为 LF；
+- `params`：JSON 对象，沿用 `cpu`、`memory`、`mem_unit`、`device_num`、
+  `device_ids`、`est_time`、`priority`、`timeout` 等资源字段。
+
+脚本模式要求节点上已保存当前用户的非 root 节点凭据，且 Worker 为包含脚本
+提交与 Host `target.env` 的新版（0.5.0 开发线、任务 schema ≥ 8，提交
+`b484781` 之后）。旧 0.4.1 仍可提交普通命令，但上传脚本返回 409 且不提交。
+
+公开给 Worker 的 `script` 是不含正文的固定 launcher，脚本正文只放在
+`target.env.NEUOPS_TASK_SCRIPT`；普通命令不使用该机制。launcher 以 `umask 077`
+写入临时文件、执行后清理、禁止 xtrace。NeuOps 的 `task_submissions` 对脚本任务
+只保存 `submission_kind`、`script_name`、`owner_user_id` 和固定标签，不保存正文；
+普通命令仍按原有行为保存/公开命令文本。
+
+所有任务返回路径（主队列、我的队列单节点、跨节点聚合、详情、提交响应）都会
+移除 Worker 的脚本正文、`command_argv`、环境变量和原始请求字段。**所有任务**
+的 `result` 只保留返回码/超时等状态字段，不返回 `stdout`/`stderr`/`log`；
+日志只能通过权限校验后的日志接口读取。脚本任务响应另外使用更严格的白名单。
+上传脚本的提交响应为服务端固定字段（`message` 固定为“脚本任务已提交”），不
+转发可能反射请求内容的 Worker message；普通命令仍原样返回 Worker 响应字段。
+CLI 创建、无本地文件名的脚本任务显示为“脚本任务”。
 
 > NeuOps 不再提供 root 工单审批/执行通道。普通队列拒绝 `user_id=root`；
 > 节点特权操作应由外部运维流程直接管理，NeuOps 不作为提权入口。
 
-## 实验记录
+## 报账/发票与支付记录
 
-`created_by` 由服务端从 session 注入。PUT/DELETE 仅属主或管理员。
+没有审批、财务审核或付款流程；记录只有 `draft`（草稿）和 `submitted`
+（已提交）两种状态。`user_id`/提交人由服务端从 session 注入，请求体中的
+owner 字段被忽略。普通用户只能读取/修改/删除本人记录（已提交也可删除）；
+管理员可读取全体、按 `user_id` 筛选、汇总和导出 CSV，但修改/删除他人记录
+返回 403。
+
+金额字段对外为 `amount` 字符串（两位小数，CNY），数据库以整数分保存。
+草稿允许不完整；提交时同时校验表单与分类所需附件（详见下文）。
+列表、汇总和 CSV 使用同一套筛选与权限规则。
+
+筛选参数（列表、`/summary`、`/export.csv` 共用）：
+`date_from`、`date_to`、`category`、`q`（姓名/标题关键字）、`status`
+（`draft`/`submitted`）；管理员额外可用 `user_id`，留空表示全体用户。
+列表另有 `page` / `page_size`（最大 100）。
+
+列表与详情响应附带 `limits`（`max_file_bytes`、`max_attachments`），旧客户端
+可忽略该字段；前端只用于提前提示，服务端仍强制校验真实签名/大小/数量。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/experiments/` | 创建 |
-| GET | `/api/experiments/` | 列表（`?folder_id=` / `?q=` / `?scope=mine`） |
-| GET/PUT | `/api/experiments/<id>` | 详情 / 更新（属主/管理员） |
-| DELETE | `/api/experiments/<id>` | 删除（属主/管理员） |
-| POST | `/api/experiments/upload-image` | 上传图片 |
-| GET/POST | `/api/experiments/folders` | 文件夹树 / 创建 |
-| PUT/DELETE | `/api/experiments/folders/<fid>` | 重命名/移动 / 删除 |
-| GET | `/api/experiments/log/<task_id>` | 关联任务日志（属主/管理员） |
+| GET | `/api/reimbursements` | 分页列表 + 当前筛选的金额汇总 + `limits` |
+| POST | `/api/reimbursements` | 创建草稿（上传材料后 PUT 提交） `{name,student_id,title,amount,expense_date,category,invoice_number,note,status}`，响应含 `limits` |
+| GET | `/api/reimbursements/<id>` | 详情（本人或管理员）+ `limits` |
+| PUT | `/api/reimbursements/<id>` | 更新（仅本人；已提交仍可改） |
+| DELETE | `/api/reimbursements/<id>` | 删除（仅本人；清理附件文件） |
+| GET | `/api/reimbursements/summary` | 汇总；`group_by=month|category` |
+| GET | `/api/reimbursements/export.csv` | 当前筛选结果的 CSV（UTF-8 BOM、精确金额、防公式注入） |
+| GET | `/api/reimbursements/export.zip` | 当前筛选结果的 ZIP：`报账清单.csv` + 全部附件，按记录/类型分类 |
+| POST | `/api/reimbursements/<id>/attachments` | multipart：`file` + `kind=invoice|payment|travel_approval|itinerary`（仅本人，单个文件一个请求） |
+| GET | `/api/reimbursements/<id>/attachments/<aid>/file` | 附件读取（本人或管理员）；图片 inline，PDF 默认下载 |
+| DELETE | `/api/reimbursements/<id>/attachments/<aid>` | 删除附件（仅本人） |
+
+提交时必填姓名、学号、事项、正金额、费用日期，且需发票和支付凭证各至少一份。
+`category=差旅` 另需 `travel_approval`，`category=交通` 另需 `itinerary`。
+草稿允许不完整；已提交记录不能删除最后一份必填附件，可先上传替换文件。
+CSV/ZIP 清单包含学号。登录后通过 `/api/reimbursements/examples/travel-approval.doc`
+下载 Word 范例，`travel-approval.png` 查看示例图片。
+
+ZIP 导出与列表使用同一套筛选/权限（普通用户仅本人，管理员可用 `user_id`
+或留空表示全体；`date_from`、`date_to`、`category`、`q`、`status` 一致）。
+包含 `报账清单.csv`（UTF-8 BOM）和全部对应附件：路径为
+`<record_id>/<发票|支付凭证|因公出差审批表|行程单>/<安全原名>__<attachment_id>.<扩展名>`，保留中文、
+去掉目录路径并清理 Windows 非法字符 `<>:"|?*`，attachment ID 防止同名覆盖；
+不包含 `stored_name` 或服务器路径。ZIP 在临时文件中逐文件构建并在响应关闭
+时清理（不会把全部附件/整包驻留内存），响应头为 `Content-Disposition:
+attachment`、`Cache-Control: private, no-store`。任一附件缺失或不可读会返回
+409 JSON 错误（包含记录/附件信息），不会静默遗漏文件；浏览器应在新页打开
+下载链接，以便显示该错误而不是把 JSON 当成 ZIP。
+
+附件限制默认单文件 10 MiB、每条记录 10 个，可通过
+`NEU_BOX_REIMBURSEMENT_MAX_FILE_BYTES` /
+`NEU_BOX_REIMBURSEMENT_MAX_ATTACHMENTS` 调整。服务端只按真实文件签名接受
+PDF/JPEG/PNG/WebP；`travel_approval` 另接受 Word（强制下载），拒绝 SVG/HTML 及伪装扩展名；文件保存在私有目录
+`runtime/data/master/reimbursements`（0700/0600），不通过静态路径暴露。
+上传超过请求/文件限制返回 413，失败不会修改记录或留下文件。
 
 ## 用户管理（仅管理员）
 
@@ -132,18 +209,21 @@ OS 账号；提交任务时以凭据用户名作为 worker 侧 `user_id`（未�
 | POST | `/api/integrations/sub2api/keys` | `{name, group_id?}` 创建本人 Key（返回一次性完整 Key） |
 | DELETE | `/api/integrations/sub2api/keys/<id>` | 撤销本人 Key |
 | GET | `/api/integrations/sub2api/codex-config` | `?key_id=&base_url=&include_secret=0/1` 按统一模板渲染 Codex 配置；默认遮罩密钥 |
-| POST | `/api/integrations/sub2api/deploy-codex` | `{node_id, key_id, base_url}`；手动选在线节点，先备份再原子替换 Codex 配置 |
+| GET | `/api/integrations/sub2api/codex-setup.sh` | `?key_id=&base_url=` 下载含当前所选密钥和管理员地址的 `codex-setup.sh`（attachment，no-store） |
 
 服务地址只保存一个根 URL，管理 API 派生 `/api/v1`、客户端模型 API 派生
 `/v1`。保存新地址后旧管理/个人 token 缓存失效并要求重新连接，但用户映射与
 加密专属凭据保留；后续会用保存的凭据在新地址重新登录并校验上游 ID/邮箱，
 地址实际指向另一实例时明确拒绝复用，不创建账户、不改密码。
 
-`deploy-codex` 只接受上述三个字段：`user_id`、`script`、`env`、目标路径和 Key
-值均由服务端生成/解析，客户端不能自定义。节点必须有当前用户已保存的节点凭据，
-且拒绝 `root`。完整配置仅放入 Worker 任务的 `target.env` 专属变量，不进入公开
-脚本、`task_submissions.command`、响应或日志。返回 `task_id` 和日志入口；任务
-入队不等于部署成功，前端明确提示用户查看执行日志。
+`codex-setup.sh` 由后端用当前登录用户自己的上游 token 解析 `key_id`，并使用
+`shlex.quote` 把完整 TOML（含真实 Key）安全嵌入脚本；Key/URL 中的引号、`$`、
+反引号等不会触发 shell 展开或注入。下载是唯一把真实 Key 写给浏览器的路径，
+响应为 attachment、`Cache-Control: no-store`，密钥不写入仓库/文档/日志，预览
+保持遮罩。脚本可在目标机器直接 `bash codex-setup.sh`，或到任务页上传执行；脚本
+先检查 `codex`/`python3`，以唯一时间戳 `0600` 备份原配置，备份失败不改文件，
+同目录 `0600` 临时文件后原子替换，不安装/启动 Codex。教程在
+`content/llm-usage.md`，按请求读取，无需重新构建前端。
 
 首次访问时，后端用 NeuOps 邮箱创建专属上游用户（随机强密码加密保存）；
 若上游已有同邮箱账户，返回 409 `mapping_conflict`，不静默接管、不改密。
@@ -173,11 +253,21 @@ OS 账号；提交任务时以凭据用户名作为 worker 侧 `user_id`（未�
 `NEUOPS_SUB2API_TIMEOUT` 可选；`NEUOPS_SUB2API_ADMIN_EMAIL/PASSWORD` 仅作
 首次连接引导。服务 token 与懒开通密码由 `SECRET_KEY` 派生密钥加密。
 
+## 可编辑内容
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/content/overview` | 概览公告 Markdown，读取 `content/overview.md`；修改后刷新即生效 |
+| GET | `/api/guides/llm-usage` | 兼容旧入口，读取 `content/llm-usage.md`；同样即时生效 |
+
+两个接口均需登录，返回 `text/markdown` 且 `Cache-Control: no-store`，不依赖
+前端构建产物。
+
 ## 健康检查
 
 ```json
 {"status":"ok","service":"neuops","role":"master","api_version":2,
- "version":"0.2.0","schema_version":7}
+ "version":"0.2.0","schema_version":11}
 ```
 
 ## 与 worker 的兼容

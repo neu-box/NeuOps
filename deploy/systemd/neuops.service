@@ -1,24 +1,26 @@
+# Reference only. `deploy/install-systemd.sh` generates the real unit from the
+# actual checkout path; do not copy this file verbatim unless your repository
+# really lives at /srv/neuops.
 [Unit]
 Description=NeuOps (master)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=exec
 User=neuops
 Group=neuops
-WorkingDirectory=/opt/neuops
-EnvironmentFile=/opt/neuops/runtime/config/webui.env
-ExecStart=/opt/neuops/.venv/bin/python -m neuops.master --config /opt/neuops/runtime/config/webui.env serve
+WorkingDirectory=/srv/neuops
+EnvironmentFile=/srv/neuops/runtime/config/webui.env
+ExecStart=/srv/neuops/backend/.venv/bin/python -m neuops --config /srv/neuops/runtime/config/webui.env serve
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=30
 UMask=0027
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectSystem=full
-ProtectHome=true
-ReadWritePaths=/opt/neuops/runtime
+# ProtectHome is intentionally not set: source checkouts and user-managed
+# Python/uv installations may live below /home.
 
 [Install]
 WantedBy=multi-user.target

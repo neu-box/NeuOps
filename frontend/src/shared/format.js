@@ -1,0 +1,218 @@
+/** 通用格式化工具（从旧版前端移植） */
+
+export function formatBytes(bytes) {
+  if (!bytes || bytes === 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let i = 0, val = bytes
+  while (val >= 1024 && i < units.length - 1) { val /= 1024; i++ }
+  return val >= 100 ? `${Math.round(val)} ${units[i]}` : `${val.toFixed(1)} ${units[i]}`
+}
+
+/** Worker 的 idle_cpu 上报百分比(0-100)；≤100 视为百分比 */
+export function isIdlePercent(cpuIdle) {
+  return typeof cpuIdle === 'number' && cpuIdle <= 100
+}
+
+export function formatCpu(cpuIdle, cpuTotal) {
+  if (!cpuTotal) return '? / ? 核'
+  if (isIdlePercent(cpuIdle)) {
+    const used = ((100 - cpuIdle) / 100) * cpuTotal
+    return `${used.toFixed(1)} / ${cpuTotal} 核`
+  }
+  return `${cpuTotal - cpuIdle} / ${cpuTotal} 核`
+}
+
+export function cpuUsedPercent(cpuIdle, cpuTotal) {
+  if (!cpuTotal) return 0
+  if (isIdlePercent(cpuIdle)) return 100 - cpuIdle
+  return ((cpuTotal - cpuIdle) / cpuTotal) * 100
+}
+
+export function memUsedPercent(idle, total) {
+  if (!total) return 0
+  return ((total - idle) / total) * 100
+}
+
+// NeuOps/Worker return Unix seconds; sub2api returns RFC 3339 date strings.
+function parseTime(value) {
+  if (value == null || (typeof value === 'string' && !value.trim())) return null
+  let d
+  if (typeof value === 'number' ||
+      (typeof value === 'string' && /^[+-]?\d+(?:\.\d+)?$/.test(value.trim()))) {
+    const n = Number(value)
+    if (!Number.isFinite(n)) return null
+    d = new Date(Math.abs(n) < 1e12 ? n * 1000 : n)
+  } else if (typeof value === 'string') {
+    d = new Date(value)
+  } else {
+    return null
+  }
+  return Number.isFinite(d.getTime()) ? d : null
+}
+
+export function formatTime(ts) {
+  const d = parseTime(ts)
+  if (!d) return '—'
+  const pad = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
+    `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
+export function formatTimeShort(ts) {
+  const d = parseTime(ts)
+  if (!d) return '—'
+  const pad = n => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/** 终端 \r 处理：每行只保留最后一个 \r 之后的内容 */
+export function handleCR(text) {
+  if (!text || text.indexOf('\r') < 0) return text
+  return text.split('\n').map(line => {
+    const idx = line.lastIndexOf('\r')
+    return idx >= 0 ? line.substring(idx + 1) : line
+  }).join('\n')
+}
+
+export function statusLabel(s) {
+  const map = { queued: '排队中', running: '执行中', completed: '已完成', failed: '失败' }
+  return map[s] || s
+}
+
+/** 多行命令（支持 \ 续行）→ && 拼接后的单条命令 */
+export function joinCommandLines(raw) {
+  const lines = String(raw || '').trim()
+    .split('\n').map(s => s.trim()).filter(s => s !== '')
+  const commands = []
+  let buf = ''
+  for (const line of lines) {
+    if (line.endsWith('\\')) {
+      buf += (buf ? ' ' : '') + line.slice(0, -1).trim()
+    } else if (buf) {
+      buf += ' ' + line
+      commands.push(buf)
+      buf = ''
+    } else {
+      commands.push(line)
+    }
+  }
+  if (buf) commands.push(buf)
+  return commands.join(' && ')
+}
+
+/** "4G" / "512M" → GB 数值 */
+export function memToGB(raw) {
+  const m = String(raw || '0').match(/^(\d+(?:\.\d+)?)([MGmg])?$/)
+  if (!m) return 0
+  const n = parseFloat(m[1])
+  if ((m[2] || '').toLowerCase() === 'm') return Math.round(n / 1024 * 10) / 10
+  return n
+}
+
+export function etaText(eta) {
+  if (eta == null) return ''
+  if (eta >= 60) {
+    const h = Math.floor(eta / 60)
+    const m = eta % 60
+    return `⏳ ~${h}h${m > 0 ? m + 'm' : ''}`
+  }
+  return eta > 0 ? `⏳ ~${eta}min` : '⏳ 即将执行'
+}
+
+export function downloadText(filename, text, mime = 'text/plain') {
+  const blob = new Blob([text], { type: `${mime};charset=utf-8` })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
+}
+
+export function safeFilename(name) {
+  return (name || 'file').replace(/[\\/:*?"<>|]/g, '-').substring(0, 60)
+}
+
+/** 设备遥测展示：null/缺失一律"未知"，不能当成 0。 */
+
+export function formatDeviceMegabytes(mb) {
+  if (mb == null || !Number.isFinite(Number(mb))) return '未知'
+  const value = Number(mb)
+  if (value >= 1024) return `${(value / 1024).toFixed(1)} GB`
+  return `${Math.round(value)} MB`
+}
+
+export function deviceMemoryLabel(card) {
+  if (!card || card.memory_total_mb == null || card.memory_used_mb == null) {
+    return '显存未知'
+  }
+  const pct = card.memory_used_percent
+  const percent = pct == null || !Number.isFinite(Number(pct))
+    ? '占比未知'
+    : `${Number(pct).toFixed(1)}%`
+  return `${formatDeviceMegabytes(card.memory_used_mb)} / ` +
+    `${formatDeviceMegabytes(card.memory_total_mb)}（${percent}）`
+}
+
+export function deviceUtilizationLabel(card) {
+  const value = card?.utilization_percent
+  if (value == null || !Number.isFinite(Number(value))) return '利用率未知'
+  return `利用率 ${Number(value).toFixed(1)}%`
+}
+
+export function deviceTelemetryState(card) {
+  if (!card) return '状态未知'
+  if (Array.isArray(card.reservations) && card.reservations.length) {
+    return '已预留'
+  }
+  if (card.scheduler_free === true) return '可分配'
+  if (card.scheduler_free === false) return '占用中'
+  return '状态未知'
+}
+
+export function deviceProcessSummary(card) {
+  if (!card || card.processes_known !== true) return '用户未知'
+  const processes = Array.isArray(card.processes) ? card.processes : []
+  if (!processes.length) {
+    return card.processes_coverage === 'compute'
+      ? '无可见计算进程'
+      : '无可见进程'
+  }
+  const shown = processes.slice(0, 3).map(process => {
+    const pid = `pid ${process.pid}`
+    if (process.user) return `${process.user}（${pid}）`
+    if (process.uid != null) return `uid ${process.uid}（${pid}）`
+    return pid
+  })
+  const more = processes.length > 3 ? ` 等 ${processes.length} 个` : ''
+  const coverage = card.processes_coverage === 'compute'
+    ? '（仅计算进程）'
+    : ''
+  return shown.join('，') + more + coverage
+}
+
+export function deviceReservationSummary(card) {
+  const reservations = Array.isArray(card?.reservations) ? card.reservations : []
+  if (!reservations.length) return '无'
+  const kind = value => value === 'task'
+    ? '任务'
+    : value === 'session' ? '终端' : '沙盒'
+  return reservations
+    .map(item => `${item.owner || '未知用户'}（${kind(item.kind)}）`)
+    .join('，')
+}
+
+/** 单个进程的完整展示行（供展开列表使用，不截断用户/PID）。 */
+export function deviceProcessLabel(process) {
+  if (!process) return '未知进程'
+  const parts = []
+  if (process.user) parts.push(`${process.user}（pid ${process.pid}）`)
+  else if (process.uid != null) parts.push(`uid ${process.uid}（pid ${process.pid}）`)
+  else parts.push(`pid ${process.pid}`)
+  if (process.name) parts.push(process.name)
+  if (process.memory_mb != null) parts.push(`显存 ${formatDeviceMegabytes(process.memory_mb)}`)
+  if (process.alive === false) parts.push('已退出')
+  return parts.join(' · ')
+}
