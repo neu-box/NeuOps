@@ -7,7 +7,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from '../../../shared/ui/Icon.vue'
 import { getTaskLogText } from '../api'
 import { toast } from '../../../shared/store'
-import { handleCR, statusLabel, formatTime, downloadText, etaText } from '../../../shared/format'
+import { handleCR, statusLabel, formatTime, downloadText, etaText, idleWatchdogText, truncateCommand } from '../../../shared/format'
 import { setPolling } from '../../../shared/composables/polling'
 
 const props = defineProps({
@@ -23,6 +23,8 @@ const progress = ref({ loaded: 0, total: 0 })
 const logBody = ref(null)
 const autoRefresh = ref(false)
 const loading = ref(false)
+const showFullCommand = ref(false)
+watch(() => props.task?.command, () => { showFullCommand.value = false })
 let reloadSeq = 0
 let activeRequest = null
 let stopPolling = null
@@ -148,7 +150,7 @@ function formatTimeout(seconds) {
 
 <template>
   <div class="log-panel card">
-    <div class="card-head">
+    <div class="card-head task-log-head">
       <Icon name="terminal" :size="14" />
       <span class="card-title">{{ isQueued ? '任务信息' : '任务日志' }}</span>
       <span v-if="task" class="card-sub mono">{{ task.task_id }}</span>
@@ -177,7 +179,13 @@ function formatTimeout(seconds) {
     <template v-else>
       <div class="log-meta">
         <span class="k">用户</span><span class="v">{{ task.user_id }}</span>
-        <span class="k">命令</span><span class="v">{{ task.command }}</span>
+        <span class="k">命令</span>
+        <span class="v command-meta">
+          <span :title="task.command">{{ truncateCommand(task.command, 140) }}</span>
+          <button v-if="task.command && truncateCommand(task.command, 140) !== task.command" class="btn btn-ghost btn-sm"
+                  @click="showFullCommand = !showFullCommand">{{ showFullCommand ? '收起' : '查看完整命令' }}</button>
+          <pre v-if="showFullCommand" class="full-command">{{ task.command }}</pre>
+        </span>
         <span class="k">资源</span>
         <span class="v">
           CPU={{ task.cpu || 0 }}  内存={{ task.mem || 0 }}  设备={{ task.device_num || 0 }}
@@ -187,6 +195,12 @@ function formatTimeout(seconds) {
         <span class="k">执行超时</span><span class="v">{{ task.timeout_seconds ? formatTimeout(task.timeout_seconds) : '不限' }}</span>
         <template v-if="task.effective_timeout_seconds && task.effective_timeout_seconds !== task.timeout_seconds">
           <span class="k">节点生效上限</span><span class="v">{{ formatTimeout(task.effective_timeout_seconds) }}</span>
+        </template>
+        <template v-if="idleWatchdogText(task.idle_watchdog)">
+          <span class="k">持续空闲</span>
+          <span class="v" :class="{ 'text-danger': ['warning', 'terminating'].includes(task.idle_watchdog.phase) }">
+            {{ idleWatchdogText(task.idle_watchdog) }}
+          </span>
         </template>
         <template v-if="isQueued">
           <span class="k">队列位置</span><span class="v">#{{ task.position ?? '?' }}</span>
@@ -234,3 +248,12 @@ function formatTimeout(seconds) {
     </template>
   </div>
 </template>
+
+<style scoped>
+.task-log-head { flex-wrap: wrap; gap: 6px; }
+.task-log-head > .card-sub { min-width: 0; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-log-head label { white-space: nowrap; }
+.task-log-head button { flex-shrink: 0; }
+.command-meta { min-width: 0; }
+.full-command { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 0; }
+</style>

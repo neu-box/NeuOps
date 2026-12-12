@@ -1,7 +1,7 @@
 <script setup>
 /**
  * 节点列表（左栏）：在线/离线、CPU/内存/设备占用。
- * 点击选中节点；设备选择与活跃沙盒在下方展示。
+ * 点击选中节点；每个节点展开卡明细后可直接勾选卡号。
  */
 import { computed } from 'vue'
 import Icon from '../../../shared/ui/Icon.vue'
@@ -29,12 +29,36 @@ function barClass(pct) {
   return pct > 90 ? 'crit' : pct > 75 ? 'high' : ''
 }
 
-function toggleDevice(id) {
-  const node = selected.value
-  if (!node || node.dev_status?.[id]) return
-  const set = new Set(props.deviceIds)
+function nodeDevices(node) {
+  const cards = new Map()
+  for (const raw of Object.keys(node.dev_status || {})) {
+    const minor = Number(raw)
+    if (Number.isInteger(minor) && minor >= 0) {
+      const busy = node.dev_status[raw]
+      cards.set(minor, { minor, scheduler_free: busy === 0 ? true : busy === 1 ? false : null })
+    }
+  }
+  for (const card of telemetryDevices(node)) {
+    const minor = Number(card.minor)
+    if (Number.isInteger(minor) && minor >= 0) cards.set(minor, { ...card, minor })
+  }
+  return [...cards.values()].sort((a, b) => a.minor - b.minor)
+}
+
+function canSelectDevice(node, card) {
+  return node.status === 'online'
+    && Object.hasOwn(node.dev_status || {}, String(card.minor))
+    && card.mapping_certain !== false && !card.identity_ambiguous
+}
+
+function toggleDevice(node, id) {
+  const card = nodeDevices(node).find(item => item.minor === id)
+  if (!card || !canSelectDevice(node, card)) return
+  const sameNode = node.node_id === props.selectedId
+  const set = new Set(sameNode ? props.deviceIds : [])
   if (set.has(id)) set.delete(id)
   else set.add(id)
+  if (!sameNode) emit('select', node.node_id)
   emit('update:deviceIds', [...set].sort((a, b) => a - b))
 }
 
@@ -149,73 +173,54 @@ function deviceStateClass(card) {
           </div>
           <span class="r-val">{{ node.idle_devices }} / {{ node.total_devices }} 空闲</span>
         </div>
-        <div v-if="telemetry(node)" class="device-telemetry">
-          <div class="dt-head">
-            <span>卡明细</span>
-            <span v-if="telemetryNote(node)" class="dt-note">{{ telemetryNote(node) }}</span>
-          </div>
-          <div v-for="card in telemetryDevices(node)"
-               :key="'dt-' + node.node_id + '-' + card.minor"
-               class="dt-card">
-            <div class="dt-top">
-              <span class="dt-name">卡{{ card.minor }}<span v-if="card.numa_node != null" class="dt-numa"> · NUMA {{ card.numa_node }}</span></span>
-              <span class="dt-state" :class="deviceStateClass(card)">
-                {{ deviceTelemetryState(card) }}
-              </span>
-              <span class="dt-mem">{{ deviceMemoryLabel(card) }}</span>
-              <span class="dt-util">{{ deviceUtilizationLabel(card) }}</span>
-            </div>
-            <div class="dt-line">
-              <span class="dt-key">使用</span>{{ deviceProcessSummary(card) }}
-            </div>
-            <details v-if="card.processes_known === true && Array.isArray(card.processes) && card.processes.length"
-                     class="dt-processes">
-              <summary>全部进程（{{ card.processes.length }}）</summary>
-              <div v-for="process in card.processes"
-                   :key="'p-' + card.minor + '-' + process.pid"
-                   class="dt-process">
-                {{ deviceProcessLabel(process) }}
+        <details v-if="nodeDevices(node).length" class="device-dropdown" @click.stop>
+          <summary>
+            <span>卡明细 / 选卡（{{ nodeDevices(node).length }}）</span>
+            <span v-if="node.node_id === selectedId && deviceIds.length" class="dt-selected">已选 {{ deviceIds.length }}</span>
+          </summary>
+          <div class="device-telemetry">
+            <div v-if="telemetryNote(node)" class="dt-note">{{ telemetryNote(node) }}</div>
+            <p class="dt-note selection-note">占用卡可勾选排队，实际分配以节点调度为准。</p>
+            <div v-for="card in nodeDevices(node)" :key="'dt-' + node.node_id + '-' + card.minor"
+                 class="dt-card" :class="{ checked: node.node_id === selectedId && deviceIds.includes(card.minor) }">
+              <div class="dt-top">
+                <label class="dt-select" :class="{ disabled: !canSelectDevice(node, card) }">
+                  <input type="checkbox" :aria-label="`${node.name} 卡 ${card.minor}`"
+                         :checked="node.node_id === selectedId && deviceIds.includes(card.minor)"
+                         :disabled="!canSelectDevice(node, card)"
+                         @change="toggleDevice(node, card.minor)">
+                  <span class="dt-name">卡{{ card.minor }}<span v-if="card.numa_node != null" class="dt-numa"> · NUMA {{ card.numa_node }}</span></span>
+                </label>
+                <span class="dt-state" :class="deviceStateClass(card)">{{ deviceTelemetryState(card) }}</span>
               </div>
-            </details>
-            <div v-if="Array.isArray(card.reservations) && card.reservations.length"
-                 class="dt-line">
-              <span class="dt-key">预留</span>{{ deviceReservationSummary(card) }}
+              <template v-if="telemetry(node)">
+                <div class="dt-metrics">
+                  <span class="dt-mem">{{ deviceMemoryLabel(card) }}</span>
+                  <span class="dt-util">{{ deviceUtilizationLabel(card) }}</span>
+                </div>
+                <div class="dt-line"><span class="dt-key">使用</span>{{ deviceProcessSummary(card) }}</div>
+                <details v-if="card.processes_known === true && Array.isArray(card.processes) && card.processes.length"
+                         class="dt-processes">
+                  <summary>全部进程（{{ card.processes.length }}）</summary>
+                  <div v-for="process in card.processes" :key="'p-' + card.minor + '-' + process.pid" class="dt-process">
+                    {{ deviceProcessLabel(process) }}
+                  </div>
+                </details>
+                <div v-if="Array.isArray(card.reservations) && card.reservations.length" class="dt-line">
+                  <span class="dt-key">预留</span>{{ deviceReservationSummary(card) }}
+                </div>
+              </template>
+              <div v-if="card.mapping_certain === false || card.identity_ambiguous" class="dt-line dt-warn">
+                卡号映射待确认，设备级归属以管理员核对为准
+              </div>
             </div>
-            <div v-if="card.mapping_certain === false || card.identity_ambiguous"
-                 class="dt-line dt-warn">
-              卡号映射待确认，设备级归属以管理员核对为准
-            </div>
+            <button v-if="node.node_id === selectedId && deviceIds.length" type="button"
+                    class="btn btn-sm mt-8" @click="emit('update:deviceIds', [])">清空指定卡号</button>
           </div>
-        </div>
+        </details>
       </template>
       <div v-else class="node-error ellipsis" :title="node.status_error">
         离线：{{ node.status_error || '无法连接' }}
-      </div>
-    </div>
-
-    <!-- 选中节点：设备选择 -->
-    <div v-if="selected && Object.keys(selected.dev_status || {}).length" class="card mt-12">
-      <div class="card-head">
-        <span class="card-title">指定卡号</span>
-        <span class="card-sub">勾选后忽略数量</span>
-      </div>
-      <div class="card-body">
-        <div class="device-picker">
-          <label v-for="id in Object.keys(selected.dev_status).map(Number).sort((a, b) => a - b)"
-                 :key="id"
-                 class="device-check"
-                 :class="{
-                   free: !selected.dev_status[id],
-                   busy: !!selected.dev_status[id],
-                   checked: deviceIds.includes(id),
-                 }">
-            <input type="checkbox"
-                   :checked="deviceIds.includes(id)"
-                   :disabled="!!selected.dev_status[id]"
-                   @change="toggleDevice(id)">
-            <span>卡{{ id }}{{ selected.dev_status[id] ? '（占用）' : '' }}</span>
-          </label>
-        </div>
       </div>
     </div>
 
@@ -247,6 +252,21 @@ function deviceStateClass(card) {
 </template>
 
 <style scoped>
+.node-card .node-head { flex-wrap: wrap; }
+.node-card .node-addr { max-width: 100%; overflow-wrap: anywhere; }
+.device-dropdown { margin-top: 10px; }
+.device-dropdown > summary { cursor: pointer; font-size: 12px; color: var(--text-2); }
+.dt-selected { margin-left: 8px; color: var(--accent); }
+.dt-select { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.dt-select.disabled { cursor: not-allowed; opacity: .65; }
+.dt-select input { margin: 0; accent-color: var(--accent); }
+.dt-card.checked { background: var(--accent-soft); border-radius: 6px; }
+.dt-metrics { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; font-size: 11px; }
+.dt-metrics .dt-mem { margin-left: 0; }
+.selection-note { color: var(--text-3); font-size: 11px; margin: 4px 0; }
+.dt-state.protected-idle { color: var(--success); }
+.dt-state.protected-busy { color: var(--warning); }
+.dt-line, .dt-process { overflow-wrap: anywhere; }
 .device-telemetry {
   margin-top: 7px;
   padding-top: 6px;

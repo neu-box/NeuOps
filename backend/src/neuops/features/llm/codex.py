@@ -2,13 +2,12 @@
 
 The browser preview and the node-side deployment must never drift.  Both use
 :func:`render_codex_config`; the preview replaces only the bearer token with a
-placeholder.  The real token is transported exclusively in the Worker task's
-``target.env`` (never in ``script``/``command`` or the public task metadata).
+placeholder.  The downloaded setup script embeds the selected key; uploaded
+scripts travel through the Worker task's private environment, while public
+task metadata shows only the filename.
 
-The generated script is intentionally fixed: callers cannot supply a custom
-path, script, environment object, or user id.  It runs on the selected node as
-the user's saved node credential, backs up an existing ``config.toml`` first,
-then atomically replaces it with mode 0600.
+The generated script runs as the current non-root user, backs up existing
+``config.toml`` and ``auth.json`` files, then replaces each with mode 0600.
 """
 
 from __future__ import annotations
@@ -18,6 +17,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 CODEX_MODEL = "gpt-6.1-sol"
 CODEX_CONFIG_ENV = "NEUOPS_CODEX_CONFIG_TOML"
+CODEX_API_KEY_ENV = "NEUOPS_CODEX_API_KEY"
 CODEX_PREVIEW_KEY = "sk-neuops-placeholder"
 CODEX_MAX_BASE_URL = 2048
 CODEX_SETUP_FILENAME = "codex-setup.sh"
@@ -31,7 +31,7 @@ def normalize_codex_base_url(raw: str | None) -> str:
     """Validate and normalize the OpenAI-compatible API base URL.
 
     The same normalized value is used for ``openai_base_url`` and the
-    ``[model_providers.openai]`` table; ``model_catalog_url`` is derived by
+    ``[model_providers.OpenAI]`` table; ``model_catalog_url`` is derived by
     appending ``/models``.  Credentials, query strings and fragments are
     rejected so all three URLs stay consistent and cannot smuggle secrets into
     a config field.
@@ -94,8 +94,8 @@ def toml_string(value: str) -> str:
 def render_codex_config(api_key: str, base_url: str) -> str:
     """Render the complete Codex ``config.toml``.
 
-    ``api_key`` is written verbatim (safely escaped) and must only be passed
-    to the node-side ``target.env`` or an explicit download response.
+    ``api_key`` is written verbatim (safely escaped) and must only be included
+    in an explicit private download response or an uploaded script.
     """
     key = str(api_key or "")
     if not key or any(ch in key for ch in "\r\n\x00"):
@@ -103,7 +103,7 @@ def render_codex_config(api_key: str, base_url: str) -> str:
     base = normalize_codex_base_url(base_url)
     catalog = codex_model_catalog_url(base)
     return (
-        f'model_provider = {toml_string("openai")}\n'
+        f'model_provider = {toml_string("OpenAI")}\n'
         f'model = {toml_string(CODEX_MODEL)}\n'
         f'review_model = {toml_string(CODEX_MODEL)}\n'
         f'web_search = {toml_string("live")}\n'
@@ -112,8 +112,8 @@ def render_codex_config(api_key: str, base_url: str) -> str:
         "[sandbox_workspace_write]\n"
         "network_access = true\n"
         "\n"
-        "[model_providers.openai]\n"
-        f'name = {toml_string("openai")}\n'
+        "[model_providers.OpenAI]\n"
+        f'name = {toml_string("OpenAI")}\n'
         f'base_url = {toml_string(base)}\n'
         f'model_catalog_url = {toml_string(catalog)}\n'
         f'wire_api = {toml_string("responses")}\n'
@@ -149,16 +149,17 @@ def config_summary(base_url: str) -> dict:
 def render_codex_setup_script(api_key: str, base_url: str) -> str:
     """Render a standalone, directly executable ``codex-setup.sh``.
 
-    The complete TOML (including the user's chosen key) is embedded with one
-    ``shlex.quote`` assignment, so special characters cannot inject shell
-    syntax or trigger expansion.  The downloaded file is the only place the
-    real key is written on the client side; previews and logs stay masked.
+    The complete TOML and its selected key are embedded using ``shlex.quote``
+    assignments, so special characters cannot inject shell syntax or trigger
+    expansion. The same key is used for both config.toml and auth.json;
+    previews and logs stay masked.
     """
     config = render_codex_config(api_key, base_url)
     return (
         "#!/usr/bin/env bash\n"
         "set +x\n"
         f"export {CODEX_CONFIG_ENV}={shlex.quote(config)}\n"
+        f"export {CODEX_API_KEY_ENV}={shlex.quote(str(api_key))}\n"
         + CODEX_DEPLOY_SCRIPT
     )
 
@@ -176,6 +177,7 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 127
 fi
 python3 - <<'NEUOPS_CODEX_DEPLOY'
+import json
 import os
 import pwd
 import sys
@@ -184,6 +186,7 @@ import time
 from pathlib import Path
 
 ENV_NAME = "NEUOPS_CODEX_CONFIG_TOML"
+KEY_ENV_NAME = "NEUOPS_CODEX_API_KEY"
 
 
 def fail(message):
@@ -196,6 +199,9 @@ if not isinstance(secret, str) or not secret.strip():
     fail("缺少部署配置")
 if "\x00" in secret:
     fail("配置内容非法")
+api_key = os.environ.get(KEY_ENV_NAME)
+if not api_key or any(char in api_key for char in "\r\n\x00"):
+    fail("缺少或无效的部署密钥")
 if os.geteuid() == 0:
     fail("拒绝以 root 身份写入 Codex 配置")
 
@@ -225,19 +231,42 @@ try:
 except OSError:
     fail("无法创建配置目录")
 
-config_path = config_dir / "config.toml"
-if config_path.is_symlink():
-    fail("config.toml 不能是符号链接")
-if config_path.exists() and not config_path.is_file():
-    fail("config.toml 路径不是普通文件")
-
-backup = None
-if config_path.exists():
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
-    stamp = stamp + "-" + f"{time.time_ns() % 1000000:06d}"
-    backup = config_dir / ("config.toml.bak-" + stamp)
+paths = {name: config_dir / name for name in ("config.toml", "auth.json")}
+originals = {}
+for name, path in paths.items():
+    if path.is_symlink():
+        fail(name + " 不能是符号链接")
+    if path.exists() and not path.is_file():
+        fail(name + " 路径不是普通文件")
     try:
-        old = config_path.read_bytes()
+        originals[name] = path.read_bytes() if path.exists() else None
+    except OSError:
+        fail("无法读取 " + name + "，未修改配置")
+
+auth = {}
+if originals["auth.json"] is not None:
+    try:
+        auth = json.loads(originals["auth.json"].decode("utf-8"))
+    except (ValueError, UnicodeError):
+        fail("auth.json 不是有效的 JSON，未修改配置")
+    if not isinstance(auth, dict):
+        fail("auth.json 必须是 JSON 对象，未修改配置")
+auth["auth_mode"] = "apikey"
+auth["OPENAI_API_KEY"] = api_key
+contents = {
+    "config.toml": secret.encode("utf-8"),
+    "auth.json": (json.dumps(auth, ensure_ascii=True, indent=2) + "\n").encode("utf-8"),
+}
+
+# Finish validation and both backups before replacing either file.
+stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+stamp = stamp + "-" + f"{time.time_ns() % 1000000:06d}"
+backups = {}
+for name, old in originals.items():
+    if old is None:
+        continue
+    backup = config_dir / (name + ".bak-" + stamp)
+    try:
         fd = os.open(
             backup,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -256,27 +285,55 @@ if config_path.exists():
                 pass
             raise
     except OSError:
-        fail("无法备份原配置，未替换 config.toml")
+        fail("无法备份 " + name + "，未修改配置")
+    backups[name] = backup
     print("已备份原配置: " + backup.name)
 
-tmp_path = None
-replaced = False
-try:
+
+def stage(name, data):
     fd, tmp_name = tempfile.mkstemp(
-        prefix=".config.toml.", suffix=".tmp", dir=str(config_dir))
-    tmp_path = tmp_name
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8", newline="") as out:
-        out.write(secret)
-        out.flush()
-        os.fsync(out.fileno())
-    os.replace(tmp_path, config_path)
-    tmp_path = None
-    replaced = True
+        prefix="." + name + ".", suffix=".tmp", dir=str(config_dir))
+    try:
+        with os.fdopen(fd, "wb") as out:
+            os.fchmod(out.fileno(), 0o600)
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return tmp_name
+
+
+pending = {}
+replaced = []
+try:
+    for name, data in contents.items():
+        pending[name] = stage(name, data)
+    for name, path in paths.items():
+        os.replace(pending[name], path)
+        del pending[name]
+        replaced.append(name)
 except OSError:
-    fail("无法写入 config.toml，替换前失败，原配置保持不变")
+    recovery_failed = False
+    for name in reversed(replaced):
+        try:
+            if originals[name] is None:
+                paths[name].unlink()
+            else:
+                pending[name] = stage(name, originals[name])
+                os.replace(pending[name], paths[name])
+                del pending[name]
+        except OSError:
+            recovery_failed = True
+    if recovery_failed:
+        fail("写入失败且无法完整恢复，请用同一时间戳的备份恢复 config.toml 和 auth.json")
+    fail("无法写入配置，原配置保持不变")
 finally:
-    if tmp_path:
+    for tmp_path in pending.values():
         try:
             os.unlink(tmp_path)
         except OSError:
@@ -290,17 +347,23 @@ if replaced:
         finally:
             os.close(directory_fd)
     except OSError:
-        recovery = (
-            "备份可恢复: " + backup.name
-            if backup is not None else "没有旧配置备份"
-        )
+        recovery = "备份可恢复: " + ", ".join(
+            path.name for path in backups.values()
+        ) if backups else "没有旧配置备份"
         print(
-            "警告: config.toml 已替换，但目录 fsync 失败，持久化确认失败；"
+            "警告: config.toml 和 auth.json 已替换，但目录 fsync 失败，持久化确认失败；"
             + recovery,
             file=sys.stderr,
         )
         raise SystemExit(2)
 
-print("Codex 配置已部署: config.toml（0600）")
+print("Codex 配置已部署: config.toml、auth.json（0600）")
 NEUOPS_CODEX_DEPLOY
+unset NEUOPS_CODEX_CONFIG_TOML NEUOPS_CODEX_API_KEY
+if codex app-server daemon stop >/dev/null 2>&1; then
+    printf '%s\n' 'Codex daemon 已停止'
+else
+    printf '%s\n' '提示: 配置已保存，但未能自动停止 Codex daemon；如有运行中的 daemon，请手动停止后再使用新配置。' >&2
+fi
+printf '%s\n' '配置完成，执行 codex 即可'
 '''

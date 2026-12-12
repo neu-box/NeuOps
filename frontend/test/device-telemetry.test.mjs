@@ -9,7 +9,7 @@ import {
 const source = readFileSync(
   new URL('../src/features/nodes/components/NodeList.vue', import.meta.url), 'utf8')
 
-// 旧 Worker 没有 device_telemetry：整块明细隐藏，不显示 0/空闲。
+// 旧 Worker 没有 device_telemetry：额外指标隐藏，卡号选择仍由 dev_status 提供。
 assert.match(source, /v-if="telemetry\(node\)"/)
 assert.match(source, /node\?\.device_telemetry/)
 assert.match(source, /Array\.isArray\(value\?\.devices\)/)

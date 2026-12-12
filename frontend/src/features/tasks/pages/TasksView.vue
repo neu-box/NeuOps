@@ -2,16 +2,19 @@
 /**
  * 任务页：
  *   左栏  节点列表（选择/设备/沙盒）
- *   中栏  提交表单 + 队列（我的队列 / 全部队列 两个 tab）
+ *   中栏  队列（我的队列 / 全部队列 两个 tab）；提交表单在侧边抽屉
  *   右栏  日志查看器（选中任务时显示）
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import Icon from '../../../shared/ui/Icon.vue'
 import Modal from '../../../shared/ui/Modal.vue'
+import Drawer from '../../../shared/ui/Drawer.vue'
 import NodeList from '../../nodes/components/NodeList.vue'
 import QueueList from '../components/QueueList.vue'
 import Stepper from '../../../shared/ui/Stepper.vue'
 import TaskLog from '../components/TaskLog.vue'
+import TaskTimeoutField from '../components/TaskTimeoutField.vue'
+import { timeoutParams } from '../timeout'
 import { submitCommand as postCommand, submitScript, listMainQueue, listMyQueue, deleteTasks } from '../api'
 import { getAllNodes, listSandboxes as getSandboxes } from '../../nodes/api'
 import { authRO, toast } from '../../../shared/store'
@@ -35,7 +38,10 @@ async function loadNodes(live = false) {
     const cur = nodes.value.find(n => n.node_id === selectedNodeId.value)
     // Node selection is deliberately never automatic: both command and
     // upload submission require the user to pick a node explicitly.
-    if (!cur) selectedNodeId.value = null
+    if (!cur) {
+      selectedNodeId.value = null
+      deviceIds.value = []
+    }
   } catch (e) {
     toast(e.message, 'error')
   } finally {
@@ -48,19 +54,22 @@ const selectedNode = computed(() =>
 const nodeOnline = computed(() => selectedNode.value?.status === 'online')
 
 function selectNode(nodeId) {
+  if (selectedNodeId.value === nodeId) return
   selectedNodeId.value = nodeId
   deviceIds.value = []
+  sandboxes.value = []
   loadSandboxes()
   loadQueue(true)
 }
 
 async function loadSandboxes() {
   if (!selectedNodeId.value) { sandboxes.value = []; return }
+  const nodeId = selectedNodeId.value
   try {
-    const data = await getSandboxes(selectedNodeId.value)
-    sandboxes.value = data.sandboxes || []
+    const data = await getSandboxes(nodeId)
+    if (selectedNodeId.value === nodeId) sandboxes.value = data.sandboxes || []
   } catch {
-    sandboxes.value = []
+    if (selectedNodeId.value === nodeId) sandboxes.value = []
   }
 }
 
@@ -93,6 +102,9 @@ const form = reactive({
 })
 const submitting = ref(false)
 const submittingBatch = ref(false)
+const submitOpen = ref(false)
+const submitBusy = computed(() => submitting.value || submittingBatch.value)
+function openSubmit() { submitOpen.value = true }
 const submitMode = ref('command')          // command | script
 const scriptFile = ref(null)
 const scriptError = ref('')
@@ -123,6 +135,9 @@ function buildTarget() {
 }
 
 function buildResourceParams() {
+  if (deviceIds.value.some(id => !Object.hasOwn(selectedNode.value?.dev_status || {}, String(id)))) {
+    throw new Error('所选卡号已不在当前节点中，请重新选择')
+  }
   const params = {
     cpu: form.cpu,
     memory: form.memory,
@@ -132,13 +147,7 @@ function buildResourceParams() {
     est_time: parseInt(form.estTime, 10) || 0,
     priority: form.priority,
   }
-  const timeoutSeconds = Number(form.timeoutSeconds)
-  if (form.timeoutSeconds !== '' && Number.isFinite(timeoutSeconds) && timeoutSeconds > 0) {
-    params.timeout = timeoutSeconds
-  } else if (form.timeoutSeconds !== '') {
-    throw new Error('执行超时必须是大于 0 的秒数')
-  }
-  return params
+  return { ...params, ...timeoutParams(form.timeoutSeconds) }
 }
 
 function buildBody(command) {
@@ -151,6 +160,7 @@ function buildBody(command) {
 }
 
 async function submitCommand() {
+  if (submitBusy.value) return
   if (!nodeOnline.value) { toast('请先选择一个在线节点', 'error'); return }
   const command = joinCommandLines(form.command)
   if (!command) { toast('请输入命令', 'error'); return }
@@ -162,6 +172,7 @@ async function submitCommand() {
     const data = await postCommand(body)
     toast(`任务已提交，队列位置 #${data.position}`, 'success')
     form.command = ''
+    submitOpen.value = false
     loadQueue(true)
   } catch (e) {
     toast(e.message, 'error')
@@ -193,6 +204,7 @@ async function onScriptSelected(event) {
 }
 
 async function submitUpload() {
+  if (submitBusy.value) return
   if (!selectedNodeId.value) {
     toast('上传前必须手动选择一个节点', 'error')
     return
@@ -214,6 +226,7 @@ async function submitUpload() {
     const name = data.script_name || scriptFile.value.name
     toast(`脚本任务已提交：${name}，队列位置 #${data.position}`, 'success')
     scriptFile.value = null
+    submitOpen.value = false
     if (scriptInput.value) scriptInput.value.value = ''
     loadQueue(true)
   } catch (e) {
@@ -227,26 +240,32 @@ const commandLines = computed(() =>
   form.command.trim().split('\n').map(s => s.trim()).filter(Boolean))
 
 async function submitBatch() {
+  if (submitBusy.value) return
   if (!nodeOnline.value) { toast('请先选择一个在线节点', 'error'); return }
   const lines = commandLines.value
   if (lines.length < 2) { toast('批量执行至少需要 2 行命令', 'error'); return }
-  let target
-  try { target = buildTarget() } catch (e) { toast(e.message, 'error'); return }
+  let target, params
+  try { target = buildTarget(); params = buildResourceParams() } catch (e) { toast(e.message, 'error'); return }
+  const nodeId = selectedNodeId.value
   if (!window.confirm(
     `将提交 ${lines.length} 个任务（资源统一为 CPU=${form.cpu}, ` +
-    `内存=${form.memory}${form.memUnit}, 设备=${form.deviceNum}）\n\n是否继续？`)) return
+    `内存=${form.memory}${form.memUnit}, 设备=${deviceIds.value.length || form.deviceNum}）` +
+    (params.timeout ? `\n每个任务执行 ${params.timeout} 秒后将被强制结束并清理。` : '') +
+    '\n\n是否继续？')) return
 
   submittingBatch.value = true
   let ok = 0, fail = 0
+  const failedLines = []
   for (let i = 0; i < lines.length; i++) {
     try {
-      await postCommand({ ...buildBody(lines[i]), target })
+      await postCommand({ ...params, node_id: nodeId, command: lines[i], target })
       ok++
-    } catch { fail++ }
+    } catch { fail++; failedLines.push(lines[i]) }
   }
   submittingBatch.value = false
   toast(`批量提交完成: 成功 ${ok} 个, 失败 ${fail} 个`, fail ? 'error' : 'success')
-  form.command = ''
+  form.command = failedLines.join('\n')
+  if (!fail) submitOpen.value = false
   loadQueue(true)
 }
 
@@ -269,33 +288,36 @@ async function loadQueue(force = false) {
     queue.value = []
     return
   }
+  const requestNodeId = selectedNodeId.value
+  const requestMode = queueMode.value
+  const isCurrent = () => requestNodeId === selectedNodeId.value && requestMode === queueMode.value
   queuePromise = (async () => {
     queueLoading.value = true
     try {
-      if (queueMode.value === 'mine' && !selectedNodeId.value) {
-        // 跨节点聚合
+      let nextQueue, nextShowNode
+      if (requestMode === 'mine' && !requestNodeId) {
         const data = await listMyQueue()
-        showNodeCol.value = true
-        queue.value = (data.groups || []).flatMap(g =>
-          g.tasks.map(t =>
-            ({ ...t, node_name: g.node_name, node_id: g.node_id })))
-      } else if (queueMode.value === 'mine') {
-        const data = await listMyQueue(selectedNodeId.value)
-        showNodeCol.value = false
-        queue.value = data.queue || []
+        nextShowNode = true
+        nextQueue = (data.groups || []).flatMap(g =>
+          g.tasks.map(t => ({ ...t, node_name: g.node_name, node_id: g.node_id })))
       } else {
-        const data = await listMainQueue(selectedNodeId.value)
-        showNodeCol.value = false
-        queue.value = data.queue || []
+        const data = requestMode === 'mine'
+          ? await listMyQueue(requestNodeId) : await listMainQueue(requestNodeId)
+        nextShowNode = false
+        nextQueue = (data.queue || []).map(t => ({ ...t, node_id: requestNodeId }))
       }
+      // A slower response from the previous node must not replace this node's queue.
+      if (!isCurrent()) return
+      showNodeCol.value = nextShowNode
+      queue.value = nextQueue
       checked.value = []
-      // 右侧面板打开的任务同步最新队列数据（排队→运行 后自动切到日志）
       if (logTask.value) {
-        const fresh = queue.value.find(t => t.task_id === logTask.value.task_id)
+        const fresh = queue.value.find(t => t.task_id === logTask.value.task_id
+          && t.node_id === logNodeId.value)
         if (fresh) logTask.value = { ...fresh }
       }
     } catch (e) {
-      toast(e.message, 'error')
+      if (isCurrent()) toast(e.message, 'error')
     } finally {
       queueLoading.value = false
     }
@@ -358,19 +380,26 @@ function toggleCheck(taskId) {
 
 // ── 重跑 ────────────────────────────────────────────────────
 const rerunOpen = ref(false)
-const rerun = reactive({ task: null, command: '', cpu: 0, memory: 0, deviceNum: 0 })
+const rerun = reactive({ task: null, command: '', cpu: 0, memory: 0, deviceNum: 0, timeoutSeconds: '' })
 function openRerun(task) {
+  if (task.submission_kind === 'script' || task.mode === 'script') {
+    toast('脚本任务请重新上传脚本文件', 'error')
+    return
+  }
   rerun.task = task
   rerun.command = task.command || ''
   rerun.cpu = task.cpu || 0
   rerun.memory = memToGB(task.mem)
   rerun.deviceNum = task.device_num || 0
+  rerun.timeoutSeconds = task.timeout_seconds ?? ''
   rerunOpen.value = true
 }
 async function confirmRerun() {
   if (!rerun.command.trim()) { toast('命令不能为空', 'error'); return }
   try {
+    const params = timeoutParams(rerun.timeoutSeconds)
     const data = await postCommand({
+      ...params,
       node_id: rerun.task.node_id || selectedNodeId.value,
       command: rerun.command.trim(),
       cpu: rerun.cpu,
@@ -427,6 +456,11 @@ onBeforeUnmount(() => {
         <h1 class="page-title">任务</h1>
         <div class="page-desc">提交命令或上传 Bash 脚本 · 管理自己的队列 · 查看主队列</div>
       </div>
+      <div class="page-actions">
+        <button class="btn btn-primary" @click="openSubmit">
+          <Icon name="plus" :size="14" /> 新建任务
+        </button>
+      </div>
     </div>
 
     <div class="tasks-layout" :class="{ 'with-log': !!logTask }">
@@ -450,152 +484,10 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- 中栏：表单 + 队列 -->
+      <!-- 中栏：队列占满可用高度 -->
       <div class="col-mid">
-        <div class="card">
-          <div class="card-head">
-            <Icon name="terminal" :size="14" />
-            <span class="card-title">提交任务</span>
-            <span class="grow" />
-            <span v-if="selectedNode" class="card-sub">
-              → {{ selectedNode.name }}
-            </span>
-          </div>
-          <div class="card-body">
-            <div class="tabs mb-8">
-              <button class="tab" :class="{ active: submitMode === 'command' }"
-                      @click="submitMode = 'command'">命令</button>
-              <button class="tab" :class="{ active: submitMode === 'script' }"
-                      @click="submitMode = 'script'">上传脚本</button>
-            </div>
-            <p class="field-hint" style="margin-top:-4px">
-              命令模式：命令文本按原有规则在队列/详情中可见。
-              脚本模式：其他用户只看到文件名，脚本正文不进入提交登记；但脚本自己打印到日志的内容仍可见。
-            </p>
-            <div class="input-row">
-              <div class="field" style="flex:1">
-                <label class="field-label">CPU <span class="field-hint">核心数，0 不限制</span></label>
-                <Stepper v-model="form.cpu" :min="0" :max="256" />
-              </div>
-              <div class="field" style="flex:1">
-                <label class="field-label">内存 <span class="field-hint">0 不限制</span></label>
-                <div class="row">
-                  <Stepper v-model="form.memory" :min="0" :max="memMax" />
-                  <div class="tabs" style="transform:scale(.92)">
-                    <button class="tab" :class="{ active: form.memUnit === 'GB' }"
-                            @click="form.memUnit = 'GB'">GB</button>
-                    <button class="tab" :class="{ active: form.memUnit === 'MB' }"
-                            @click="form.memUnit = 'MB'">MB</button>
-                  </div>
-                </div>
-              </div>
-              <div class="field" style="flex:1">
-                <label class="field-label">设备 <span class="field-hint">卡数</span></label>
-                <Stepper v-model="form.deviceNum" :min="0" :max="16" />
-              </div>
-            </div>
-
-            <div v-if="submitMode === 'command'" class="field">
-              <label class="field-label">命令 <span class="field-hint">每行一条，自动 && 拼接，\ 续行</span></label>
-              <textarea v-model="form.command" class="textarea mono" rows="4"
-                        placeholder="nvidia-smi&#10;python train.py" />
-            </div>
-
-            <div v-else class="field">
-              <label class="field-label">
-                Shell 脚本
-                <span class="field-hint">Bash · UTF-8 · ≤32 KiB；队列只显示文件名</span>
-              </label>
-              <input ref="scriptInput" type="file" class="input"
-                     accept=".sh,.bash,text/x-shellscript,application/x-sh,text/plain"
-                     @change="onScriptSelected">
-              <p v-if="scriptFile" class="field-hint">
-                已选择：{{ scriptFile.name }}（{{ scriptFile.size }} 字节）
-              </p>
-              <p v-if="scriptError" class="text-danger small">{{ scriptError }}</p>
-              <p class="field-hint">
-                脚本正文只通过该节点 Worker 的 Host 环境变量传递，不写入 NeuOps
-                的提交登记，也不会展示给其他用户；普通命令仍按原有方式保存和展示。
-                脚本自身打印的密钥会出现在执行日志中，请勿在脚本里输出密钥。
-              </p>
-            </div>
-
-            <div class="input-row">
-              <div v-if="submitMode === 'command'" class="field grow">
-                <label class="field-label">执行目标</label>
-                <select v-model="form.targetType" class="select">
-                  <option value="host">Host</option>
-                  <option value="docker_existing">已有 Docker 容器</option>
-                </select>
-              </div>
-              <div class="field" style="width:130px">
-                <label class="field-label">优先级</label>
-                <select v-model.number="form.priority" class="select">
-                  <option :value="0">普通</option>
-                  <option :value="1">赶论文</option>
-                </select>
-              </div>
-              <div class="field" style="width:110px">
-                <label class="field-label">预估耗时 <span class="field-hint">min</span></label>
-                <input v-model="form.estTime" type="number" min="0" class="input"
-                       placeholder="选填">
-              </div>
-              <div class="field" style="width:130px">
-                <label class="field-label">任务级超时 <span class="field-hint">秒，选填；仍受节点上限</span></label>
-                <input v-model="form.timeoutSeconds" type="number" min="1" step="1" class="input"
-                       placeholder="不限">
-              </div>
-            </div>
-
-            <div v-if="submitMode === 'command' && form.targetType === 'docker_existing'" class="input-row">
-              <div class="field grow">
-                <label class="field-label">容器 <span class="field-hint">名称或 ID，必填</span></label>
-                <input v-model="form.container" class="input" placeholder="training-01">
-              </div>
-              <div class="field grow">
-                <label class="field-label">容器工作目录 <span class="field-hint">可选</span></label>
-                <input v-model="form.containerWorkdir" class="input" placeholder="/workspace">
-              </div>
-              <div class="field grow">
-                <label class="field-label">容器用户 <span class="field-hint">可选</span></label>
-                <input v-model="form.containerUser" class="input" placeholder="root 或 1000:1000">
-              </div>
-            </div>
-            <div v-if="submitMode === 'command' && form.targetType === 'docker_existing'" class="field">
-              <label class="field-label">环境变量 <span class="field-hint">每行 KEY=VALUE</span></label>
-              <textarea v-model="form.containerEnv" class="textarea mono" rows="2"
-                        placeholder="MODEL=resnet50" />
-            </div>
-
-            <div class="row mt-8">
-              <button v-if="submitMode === 'command'" class="btn btn-primary"
-                      :disabled="!nodeOnline || submitting || submittingBatch"
-                      @click="submitCommand">
-                <Icon name="play" :size="14" />
-                {{ submitting ? '提交中…' : '提交命令' }}
-              </button>
-              <button v-else class="btn btn-primary"
-                      :disabled="!nodeOnline || !scriptFile || submitting || submittingBatch"
-                      @click="submitUpload">
-                <Icon name="play" :size="14" />
-                {{ submitting ? '提交中…' : '提交脚本' }}
-              </button>
-              <button v-if="submitMode === 'command'" class="btn"
-                      :disabled="!nodeOnline || submitting || submittingBatch
-                                 || commandLines.length < 2"
-                      @click="submitBatch">
-                批量执行（{{ commandLines.length }} 行 = {{ commandLines.length }} 个任务）
-              </button>
-              <span v-if="!nodeOnline" class="text-3 small">手动选择在线节点后可提交</span>
-              <span v-else-if="submitMode === 'script' && !scriptFile" class="text-3 small">
-                请选择脚本文件
-              </span>
-            </div>
-          </div>
-        </div>
-
         <!-- 队列 -->
-        <div class="card mt-16 queue-card">
+        <div class="card queue-card">
           <div class="card-head">
             <div class="tabs">
               <button class="tab" :class="{ active: queueMode === 'mine' }"
@@ -643,7 +535,7 @@ onBeforeUnmount(() => {
             />
             <div v-if="queueMode === 'all' && !selectedNodeId" class="empty-state">
               <div class="icon">🖥</div>
-              <p>在左侧选择一个节点查看该节点的主队列</p>
+              <p>选择节点查看该节点的主队列</p>
             </div>
           </div>
         </div>
@@ -659,13 +551,170 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <Drawer v-model="submitOpen" title="新建任务" :busy="submitBusy">
+      <template #description>
+        <p class="field-hint drawer-description">关闭后保留本页输入，提交成功后自动收起。</p>
+      </template>
+      <fieldset class="submit-fields" :disabled="submitBusy">
+        <div class="submit-context">
+          <label class="field">
+            <span class="field-label">执行节点</span>
+            <select class="select" :value="selectedNodeId || ''"
+                    @change="selectNode($event.target.value || null)">
+              <option value="">请选择节点</option>
+              <option v-for="node in nodes" :key="node.node_id" :value="node.node_id"
+                      :disabled="node.status !== 'online'">
+                {{ node.name }}{{ node.status === 'online' ? '' : '（离线）' }}
+              </option>
+            </select>
+          </label>
+          <div class="submit-selection">
+            <span v-if="deviceIds.length" class="selected-devices">已指定卡 {{ deviceIds.join('、') }}</span>
+            <span v-else class="field-hint">未指定卡号时按卡数自动分配</span>
+            <button class="btn btn-ghost btn-sm" @click="submitOpen = false">调整选卡</button>
+          </div>
+        </div>
+        <div class="tabs mb-8">
+          <button class="tab" :class="{ active: submitMode === 'command' }"
+                  @click="submitMode = 'command'">命令</button>
+          <button class="tab" :class="{ active: submitMode === 'script' }"
+                  @click="submitMode = 'script'">上传脚本</button>
+        </div>
+        <p class="field-hint" style="margin-top:-4px">
+          命令模式：命令文本按原有规则在队列/详情中可见。
+          脚本模式：其他用户只看到文件名，脚本正文不进入提交登记；但脚本自己打印到日志的内容仍可见。
+        </p>
+        <div class="input-row task-fields">
+          <div class="field" style="flex:1">
+            <label class="field-label">CPU <span class="field-hint">核心数，0 不限制</span></label>
+            <Stepper v-model="form.cpu" :min="0" :max="256" />
+          </div>
+          <div class="field" style="flex:1">
+            <label class="field-label">内存 <span class="field-hint">0 不限制</span></label>
+            <div class="row memory-input">
+              <Stepper v-model="form.memory" :min="0" :max="memMax" />
+              <div class="tabs" style="transform:scale(.92)">
+                <button class="tab" :class="{ active: form.memUnit === 'GB' }"
+                        @click="form.memUnit = 'GB'">GB</button>
+                <button class="tab" :class="{ active: form.memUnit === 'MB' }"
+                        @click="form.memUnit = 'MB'">MB</button>
+              </div>
+            </div>
+          </div>
+          <div class="field" style="flex:1">
+            <label class="field-label">设备 <span class="field-hint">卡数</span></label>
+            <span v-if="deviceIds.length" class="selected-devices">已指定卡 {{ deviceIds.join('、') }}</span>
+            <Stepper v-else v-model="form.deviceNum" :min="0" :max="selectedNode?.total_devices ?? 16" />
+            <span class="field-hint">在节点的卡明细中勾选具体卡号</span>
+          </div>
+        </div>
+
+        <div v-if="submitMode === 'command'" class="field">
+          <label class="field-label">命令 <span class="field-hint">每行一条，自动 && 拼接，\ 续行</span></label>
+          <textarea v-model="form.command" class="textarea mono" rows="4"
+                    placeholder="nvidia-smi&#10;python train.py" />
+        </div>
+
+        <div v-else class="field">
+          <label class="field-label">
+            Shell 脚本
+            <span class="field-hint">Bash · UTF-8 · ≤32 KiB；队列只显示文件名</span>
+          </label>
+          <input ref="scriptInput" type="file" class="input"
+                 accept=".sh,.bash,text/x-shellscript,application/x-sh,text/plain"
+                 @change="onScriptSelected">
+          <p v-if="scriptFile" class="field-hint">
+            已选择：{{ scriptFile.name }}（{{ scriptFile.size }} 字节）
+          </p>
+          <p v-if="scriptError" class="text-danger small">{{ scriptError }}</p>
+          <p class="field-hint">
+            脚本正文只通过该节点 Worker 的 Host 环境变量传递，不写入 NeuOps
+            的提交登记，也不会展示给其他用户；普通命令仍按原有方式保存和展示。
+            脚本自身打印的密钥会出现在执行日志中，请勿在脚本里输出密钥。
+          </p>
+        </div>
+
+        <div class="input-row task-fields">
+          <div v-if="submitMode === 'command'" class="field grow">
+            <label class="field-label">执行目标</label>
+            <select v-model="form.targetType" class="select">
+              <option value="host">Host</option>
+              <option value="docker_existing">已有 Docker 容器</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label">优先级</label>
+            <select v-model.number="form.priority" class="select">
+              <option :value="0">普通</option>
+              <option :value="1">赶论文</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label">预估耗时 <span class="field-hint">min</span></label>
+            <input v-model="form.estTime" type="number" min="0" class="input"
+                   placeholder="选填">
+          </div>
+        </div>
+
+        <TaskTimeoutField v-model="form.timeoutSeconds" />
+
+        <div v-if="submitMode === 'command' && form.targetType === 'docker_existing'" class="input-row task-fields">
+          <div class="field grow">
+            <label class="field-label">容器 <span class="field-hint">名称或 ID，必填</span></label>
+            <input v-model="form.container" class="input" placeholder="training-01">
+          </div>
+          <div class="field grow">
+            <label class="field-label">容器工作目录 <span class="field-hint">可选</span></label>
+            <input v-model="form.containerWorkdir" class="input" placeholder="/workspace">
+          </div>
+          <div class="field grow">
+            <label class="field-label">容器用户 <span class="field-hint">可选</span></label>
+            <input v-model="form.containerUser" class="input" placeholder="root 或 1000:1000">
+          </div>
+        </div>
+        <div v-if="submitMode === 'command' && form.targetType === 'docker_existing'" class="field">
+          <label class="field-label">环境变量 <span class="field-hint">每行 KEY=VALUE</span></label>
+          <textarea v-model="form.containerEnv" class="textarea mono" rows="2"
+                    placeholder="MODEL=resnet50" />
+        </div>
+      </fieldset>
+      <template #footer>
+        <div class="submit-actions">
+          <button class="btn" :disabled="submitBusy" @click="submitOpen = false">收起</button>
+          <span class="grow" />
+          <button v-if="submitMode === 'command'" class="btn btn-primary"
+                  :disabled="!nodeOnline || submitting || submittingBatch"
+                  @click="submitCommand">
+            <Icon name="play" :size="14" />
+            {{ submitting ? '提交中…' : '提交命令' }}
+          </button>
+          <button v-else class="btn btn-primary"
+                  :disabled="!nodeOnline || !scriptFile || submitting || submittingBatch"
+                  @click="submitUpload">
+            <Icon name="play" :size="14" />
+            {{ submitting ? '提交中…' : '提交脚本' }}
+          </button>
+          <button v-if="submitMode === 'command'" class="btn"
+                  :disabled="!nodeOnline || submitting || submittingBatch
+                             || commandLines.length < 2"
+                  @click="submitBatch">
+            批量执行（{{ commandLines.length }} 个任务）
+          </button>
+          <span v-if="!nodeOnline" class="text-3 small">手动选择在线节点后可提交</span>
+          <span v-else-if="submitMode === 'script' && !scriptFile" class="text-3 small">
+            请选择脚本文件
+          </span>
+        </div>
+      </template>
+    </Drawer>
+
     <!-- 重跑弹窗 -->
     <Modal v-model="rerunOpen" title="重新执行命令">
       <div class="field">
         <label class="field-label">命令</label>
         <textarea v-model="rerun.command" class="textarea mono" rows="8" />
       </div>
-      <div class="input-row">
+      <div class="input-row task-fields">
         <div class="field">
           <label class="field-label">CPU</label>
           <input v-model.number="rerun.cpu" type="number" min="0" class="input">
@@ -679,6 +728,7 @@ onBeforeUnmount(() => {
           <input v-model.number="rerun.deviceNum" type="number" min="0" class="input">
         </div>
       </div>
+      <TaskTimeoutField v-model="rerun.timeoutSeconds" />
       <template #footer>
         <button class="btn" @click="rerunOpen = false">取消</button>
         <button class="btn btn-primary" @click="confirmRerun">确认执行</button>
@@ -690,65 +740,35 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.tasks-layout {
-  display: grid;
-  grid-template-columns: 330px minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-  height: calc(100vh - 140px);
-  min-height: 480px;
+.task-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); }
+.task-fields > .field { min-width: 0; }
+.memory-input { flex-wrap: wrap; gap: 6px; }
+.selected-devices { padding: 7px 9px; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent); font-size: 12px; overflow-wrap: anywhere; }
+.drawer-description { margin: 5px 0 0; line-height: 1.5; }
+.submit-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
+.submit-context { margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.submit-context .field { margin-bottom: 8px; }
+.submit-selection { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.submit-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.submit-actions > .small { flex-basis: 100%; text-align: right; }
+.tasks-layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; align-items: stretch; height: calc(100vh - 140px); min-height: 480px; }
+.tasks-layout.with-log { grid-template-columns: 300px minmax(0, 1fr) 420px; }
+.tasks-layout > .card, .col-mid, .col-log { min-width: 0; min-height: 0; }
+.tasks-layout > .card, .queue-card { display: flex; flex-direction: column; height: 100%; }
+.tasks-layout > .card > .card-body, .queue-card > .card-body.flush { flex: 1; min-height: 0; overflow-y: auto; }
+.col-mid { height: 100%; }
+.queue-card > .card-head { flex-wrap: wrap; gap: 8px; }
+.col-log { height: 100%; }
+@media (max-width: 1500px) {
+  .tasks-layout.with-log { grid-template-columns: 280px minmax(0, 1fr); height: auto; }
+  .with-log > .card, .with-log .col-mid { height: max(480px, calc(100vh - 140px)); }
+  .with-log .col-log { grid-column: 1 / -1; height: 600px; }
 }
-.tasks-layout.with-log {
-  grid-template-columns: 330px minmax(0, 1fr) 460px;
-}
-/* 左栏节点卡：内容超限时卡内滚动，不拉长页面 */
-.tasks-layout > .card {
-  display: flex;
-  flex-direction: column;
-  max-height: 100%;
-  min-height: 0;
-}
-.tasks-layout > .card > .card-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-}
-/* 中栏：表单（自然高度）+ 队列（填满剩余） */
-.col-mid {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-.col-mid > .card { flex: 0 0 auto; }
-.col-mid > .card.queue-card {
-  flex: 1 1 auto;
-  min-height: 220px;
-  display: flex;
-  flex-direction: column;
-}
-/* 队列列表在滚动框内，不向下无限延长 */
-.queue-card > .card-body.flush {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-}
-/* 右栏日志：填满栏高 */
-.col-log {
-  position: static;
-  height: 100%;
-  min-height: 0;
-}
-@media (max-width: 1280px) {
-  .tasks-layout, .tasks-layout.with-log {
-    grid-template-columns: 300px minmax(0, 1fr);
-    height: auto;
-    min-height: 0;
-  }
-  .tasks-layout > .card { max-height: 70vh; }
-  .col-mid { height: auto; }
-  .col-mid > .card.queue-card { max-height: 60vh; }
-  .col-log { grid-column: 1 / -1; height: 640px; }
+@media (max-width: 1280px) { .tasks-layout { grid-template-columns: 280px minmax(0, 1fr); } }
+@media (max-width: 1000px) {
+  .tasks-layout, .tasks-layout.with-log { grid-template-columns: minmax(0, 1fr); height: auto; min-height: 0; }
+  .tasks-layout > .card, .with-log > .card { height: auto; max-height: 340px; }
+  .col-mid, .with-log .col-mid { height: 65vh; min-height: 400px; }
+  .col-log, .with-log .col-log { grid-column: 1; height: 60vh; }
 }
 </style>

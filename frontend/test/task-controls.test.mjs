@@ -1,0 +1,268 @@
+/** Exercise node/card selection and actual task-submit Vue setup code. */
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { parse, compileScript, compileTemplate } from '@vue/compiler-sfc'
+import * as Vue from 'vue'
+import { renderToString } from '@vue/server-renderer'
+import * as format from '../src/shared/format.js'
+import { timeoutParams, MAX_TIMEOUT_SECONDS } from '../src/features/tasks/timeout.js'
+
+const intervals = new Set()
+const original = { setInterval, clearInterval, window: globalThis.window, document: globalThis.document, localStorage: globalThis.localStorage }
+globalThis.setInterval = fn => { intervals.add(fn); return fn }
+globalThis.clearInterval = fn => intervals.delete(fn)
+globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} }
+globalThis.localStorage = { getItem: () => null, setItem() {} }
+let confirmations = 0
+globalThis.window = { confirm: () => { confirmations++; return true } }
+const renderer = Vue.createRenderer({
+  createComment: () => ({}), createText: () => ({}), createElement: () => ({}),
+  insert() {}, remove() {}, setText() {}, setElementText() {}, patchProp() {},
+  parentNode: () => null, nextSibling: () => null,
+})
+const noComponent = { render: () => null }
+const messages = []
+const store = { authRO: { user: { id: 'u1', username: 'alice', role: 'user' } }, toast: text => messages.push(text) }
+
+function component(path, api = {}, withTemplate = false) {
+  const { descriptor } = parse(readFileSync(new URL(path, import.meta.url), 'utf8'))
+  const script = compileScript(descriptor, { id: 'task-controls-test' })
+  const dependencies = Object.entries(script.imports).map(([name, binding]) => {
+    let value
+    if (binding.source === 'vue') value = Vue[binding.imported]
+    else if (binding.source === '../../../shared/format') value = format[binding.imported]
+    else if (binding.source === '../../../shared/store') value = store[binding.imported]
+    else if (binding.source === '../../../shared/composables/polling') value = (fn, ms) => {
+      const timer = setInterval(fn, ms)
+      return () => clearInterval(timer)
+    }
+    else if (binding.source === '../../../shared/ui/Drawer.vue') value = component('../src/shared/ui/Drawer.vue', api, true)
+    else if (binding.source === '../timeout') value = timeoutParams
+    else if (binding.source === '../api' || binding.source === '../../nodes/api') value = api[binding.imported]
+    else value = noComponent
+    return [name, value]
+  })
+  const code = script.content.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*$/gm, '').replace('export default', 'return')
+  const result = new Function(...dependencies.map(([name]) => name), code)(...dependencies.map(([, value]) => value))
+  if (withTemplate) {
+    const template = compileTemplate({ source: descriptor.template.content, filename: path, id: 'task-controls-test', compilerOptions: { bindingMetadata: script.bindings } })
+    assert.deepEqual(template.errors, [])
+    const render = template.code.replace(/^import \{([^}]*)\} from "vue"/, (_, names) => `const {${names.replace(/ as /g, ': ')}} = __vue`).replace('export function render', 'return function render')
+    result.render = new Function('__vue', render)(Vue)
+  } else result.render = () => null
+  return result
+}
+function mount(path, props = {}, api = {}) {
+  let vm
+  const loaded = component(path, api)
+  const app = renderer.createApp({ render: () => Vue.h(loaded, { ...props, ref: value => { vm = value } }) })
+  app.mount({})
+  return { state: () => vm.$.setupState, unmount: () => app.unmount() }
+}
+async function flush() { await Vue.nextTick(); await new Promise(resolve => setImmediate(resolve)); await Vue.nextTick() }
+
+const nodes = [
+  { node_id: 'a', name: 'Node A', status: 'online', total_devices: 3, idle_devices: 2, dev_status: { 0: 0, 1: 1, 2: 0 } },
+  { node_id: 'b', name: 'Node B', status: 'online', total_devices: 3, idle_devices: 2, dev_status: { 0: 0, 1: 1, 2: 0 }, device_telemetry: { available: true, stale: false, devices: [
+    { minor: 0, numa_node: 1, scheduler_free: true, protected: true, protected_idle: true },
+    { minor: 1, scheduler_free: false }, { minor: 2, scheduler_free: true, mapping_certain: false },
+  ] } },
+]
+try {
+  // Drawer traps focus, restores scrolling/focus, and cannot dismiss in flight.
+  const focusOrigin = Vue.markRaw({ isConnected: true, focus() { document.activeElement = focusOrigin } })
+  document.body = { style: { overflow: 'auto' } }
+  document.activeElement = focusOrigin
+  const drawerProps = Vue.reactive({ modelValue: false, busy: false, title: '新建任务' })
+  drawerProps['onUpdate:modelValue'] = value => { drawerProps.modelValue = value }
+  const drawer = mount('../src/shared/ui/Drawer.vue', drawerProps)
+  const first = Vue.markRaw({ getClientRects: () => [1], focus() { document.activeElement = first } })
+  const last = Vue.markRaw({ getClientRects: () => [1], focus() { document.activeElement = last } })
+  const panel = Vue.markRaw({ focus() { document.activeElement = panel }, querySelectorAll: () => [first, last] })
+  drawer.state().panel = panel
+  drawerProps.modelValue = true
+  await flush()
+  assert.equal(document.body.style.overflow, 'hidden')
+  assert.equal(document.activeElement, panel)
+  const key = (name, shiftKey = false) => ({ key: name, shiftKey, preventDefault() {}, stopPropagation() {} })
+  drawer.state().onKeydown(key('Tab'))
+  assert.equal(document.activeElement, first)
+  drawer.state().onKeydown(key('Tab', true))
+  assert.equal(document.activeElement, last)
+  drawerProps.busy = true
+  await flush()
+  drawer.state().onKeydown(key('Escape'))
+  assert.equal(drawerProps.modelValue, true)
+  drawerProps.busy = false
+  await flush()
+  drawer.state().onKeydown(key('Escape'))
+  await flush()
+  assert.equal(drawerProps.modelValue, false)
+  assert.equal(document.body.style.overflow, 'auto')
+  assert.equal(document.activeElement, focusOrigin)
+  drawerProps.modelValue = true
+  await flush()
+  drawer.unmount()
+  assert.equal(document.body.style.overflow, 'auto')
+  delete document.body
+  delete document.activeElement
+
+  const pageHTML = await renderToString(Vue.createSSRApp(component('../src/features/tasks/pages/TasksView.vue', {}, true)))
+  assert.ok(pageHTML.includes('新建任务'))
+  assert.ok(pageHTML.includes('queue-card'))
+  assert.ok(!pageHTML.includes('核心数'), 'submission parameters are absent from the main page when the drawer is closed')
+
+  // The same card id on another node replaces, rather than merges, selection.
+  const props = Vue.reactive({ nodes, selectedId: 'a', deviceIds: [2] })
+  props.onSelect = id => { props.selectedId = id; props.deviceIds = [] }
+  props['onUpdate:deviceIds'] = ids => { props.deviceIds = ids }
+  const view = mount('../src/features/nodes/components/NodeList.vue', props)
+  view.state().toggleDevice(nodes[1], 0)
+  assert.equal(props.selectedId, 'b')
+  assert.deepEqual(props.deviceIds, [0])
+  await flush()
+  view.state().toggleDevice(nodes[1], 1)
+  assert.deepEqual(props.deviceIds, [0, 1])
+  assert.equal(view.state().canSelectDevice(nodes[1], nodes[1].device_telemetry.devices[1]), true, 'busy cards may be queued')
+  assert.equal(view.state().canSelectDevice(nodes[1], nodes[1].device_telemetry.devices[2]), false, 'ambiguous identity cannot be selected')
+  assert.equal(view.state().canSelectDevice({ ...nodes[0], status: 'offline' }, { minor: 0 }), false)
+  assert.deepEqual(view.state().nodeDevices(nodes[0]).map(card => card.minor), [0, 1, 2], 'legacy dev_status still supplies checkboxes')
+  view.unmount()
+
+  const nodeHTML = await renderToString(Vue.createSSRApp(component('../src/features/nodes/components/NodeList.vue', {}, true), { nodes, selectedId: 'b', deviceIds: [0] }))
+  assert.equal((nodeHTML.match(/class="device-dropdown"/g) || []).length, 2)
+  assert.equal((nodeHTML.match(/type="checkbox"/g) || []).length, 6)
+  assert.ok(nodeHTML.includes('NUMA 1'))
+  assert.ok(!nodeHTML.includes('class="device-picker"'))
+  const timeoutHTML = await renderToString(Vue.createSSRApp(component('../src/features/tasks/components/TaskTimeoutField.vue', {}, true), { modelValue: '' }))
+  assert.ok(timeoutHTML.includes('危险参数'))
+  assert.ok(timeoutHTML.includes('强制结束任务'))
+  assert.ok(timeoutHTML.includes('优先调度'))
+  assert.doesNotMatch(timeoutHTML, /<details[^>]*\bopen\b/)
+
+  for (const value of ['', ' ', null, undefined]) assert.deepEqual(timeoutParams(value), {})
+  for (const value of [0, -1, 'bad', 'Infinity', true, MAX_TIMEOUT_SECONDS + 1]) assert.throws(() => timeoutParams(value))
+  assert.deepEqual(timeoutParams('12.5'), { timeout: 12.5 })
+  const command = 'python train.py --name ' + '训练模型'.repeat(80)
+  assert.ok(format.truncateCommand(command).endsWith('…'))
+  assert.equal(Array.from(format.truncateCommand(command)).length, 121)
+  assert.equal(format.truncateCommand('echo a\n  echo b'), 'echo a echo b')
+
+  const submitted = []
+  const uploaded = []
+  const rejectedCommands = new Set()
+  let afterSubmit = null
+  let queueHandler = async () => ({ queue: [], groups: [] })
+  const api = {
+    getAllNodes: async () => ({ nodes }), listSandboxes: async () => ({ sandboxes: [] }),
+    listMainQueue: async () => ({ queue: [] }), listMyQueue: async nodeId => queueHandler(nodeId),
+    submitCommand: async body => { if (rejectedCommands.has(body.command)) throw new Error('submit failed'); submitted.push(structuredClone(body)); afterSubmit?.(); return { position: 1 } },
+    submitScript: async data => { uploaded.push(JSON.parse(data.get('params'))); return { position: 1, script_name: 'setup.sh' } },
+    deleteTasks: async () => ({}),
+  }
+  const tasks = mount('../src/features/tasks/pages/TasksView.vue', {}, api)
+  await flush()
+  const state = tasks.state()
+  assert.equal(state.submitOpen, false)
+  state.openSubmit()
+  assert.equal(state.selectedNodeId, null)
+  state.form.command = command
+  await state.submitCommand()
+  assert.equal(submitted.length, 0, 'a node must be explicitly selected')
+  assert.equal(state.submitOpen, true, 'validation failure keeps the drawer open')
+  state.selectNode('a')
+  state.deviceIds = [0]
+  state.submitOpen = false
+  state.openSubmit()
+  assert.equal(state.form.command, command)
+  assert.equal(state.selectedNodeId, 'a')
+  assert.deepEqual(state.deviceIds, [0])
+  await flush()
+  await state.submitCommand()
+  assert.equal(state.submitOpen, false, 'successful submission reveals the queue')
+  assert.equal(submitted[0].command, command, 'preview truncation never changes submitted command')
+  assert.deepEqual(submitted[0].device_ids, ['0'])
+  assert.equal(submitted[0].device_num, 0)
+  assert.equal(Object.hasOwn(submitted[0], 'timeout'), false)
+  state.selectNode('a')
+  assert.deepEqual(state.deviceIds, [0], 'selecting the current node must keep checked cards')
+  state.openSubmit()
+  state.form.command = command
+  rejectedCommands.add(command)
+  await state.submitCommand()
+  assert.equal(state.submitOpen, true)
+  assert.equal(state.form.command, command)
+  rejectedCommands.clear()
+  state.form.timeoutSeconds = '12.5'
+  await state.submitCommand()
+  assert.equal(submitted.at(-1).timeout, 12.5)
+
+  state.scriptFile = new File(['echo safe'], 'setup.sh', { type: 'text/plain' })
+  state.submitMode = 'script'
+  state.openSubmit()
+  state.submitOpen = false
+  state.openSubmit()
+  assert.equal(state.scriptFile.name, 'setup.sh')
+  await state.submitUpload()
+  assert.equal(state.submitOpen, false)
+  state.submitMode = 'command'
+  assert.equal(uploaded[0].timeout, 12.5)
+  assert.deepEqual(uploaded[0].device_ids, ['0'])
+
+  state.form.command = 'echo one\necho two'
+  state.form.timeoutSeconds = '-1'
+  const before = submitted.length
+  const beforeConfirm = confirmations
+  await state.submitBatch()
+  assert.equal(submitted.length, before)
+  assert.equal(confirmations, beforeConfirm, 'invalid timeout is rejected before batch confirmation')
+  state.form.timeoutSeconds = 45
+  afterSubmit = () => { afterSubmit = null; state.selectNode('b') }
+  await state.submitBatch()
+  assert.equal(submitted.length, before + 2)
+  assert.ok(submitted.slice(-2).every(body => body.node_id === 'a' && body.timeout === 45))
+  assert.ok(submitted.slice(-2).every(body => body.device_ids.join() === '0'), 'batch freezes node/card parameters')
+
+  state.selectNode('a')
+  state.openSubmit()
+  state.form.command = 'echo ok\necho failed'
+  rejectedCommands.add('echo failed')
+  await state.submitBatch()
+  assert.equal(state.submitOpen, true)
+  assert.equal(state.form.command, 'echo failed', 'only failed batch lines remain for retry')
+  rejectedCommands.clear()
+  await state.submitCommand()
+  assert.equal(state.submitOpen, false)
+
+  state.openRerun({ task_id: 'old', node_id: 'a', command, timeout_seconds: 90, device_num: 1 })
+  assert.equal(state.rerun.command, command)
+  assert.equal(state.rerun.timeoutSeconds, 90)
+  await state.confirmRerun()
+  assert.equal(submitted.at(-1).timeout, 90)
+  assert.equal(submitted.at(-1).command, command)
+  state.openRerun({ task_id: 'old', node_id: 'a', command, timeout_seconds: 90 })
+  state.rerun.timeoutSeconds = ''
+  await state.confirmRerun()
+  assert.equal(Object.hasOwn(submitted.at(-1), 'timeout'), false)
+  state.selectNode('a')
+  await flush()
+  let releaseOld
+  queueHandler = async id => id === 'a'
+    ? new Promise(resolve => { releaseOld = resolve })
+    : { queue: [{ task_id: 'b-task', command: 'echo B' }] }
+  const oldQueue = state.loadQueue(true)
+  await flush()
+  assert.equal(typeof releaseOld, 'function')
+  state.selectNode('b')
+  releaseOld({ queue: [{ task_id: 'a-task', command: 'echo A' }] })
+  await oldQueue
+  await flush()
+  assert.equal(state.queue[0].task_id, 'b-task')
+  assert.equal(state.queue[0].node_id, 'b')
+  tasks.unmount()
+  assert.equal(intervals.size, 0)
+  console.log('Task controls: per-node cards, legacy metrics, timeout, batch snapshot, script and rerun checks passed')
+} finally {
+  globalThis.setInterval = original.setInterval; globalThis.clearInterval = original.clearInterval
+  globalThis.window = original.window; globalThis.document = original.document; globalThis.localStorage = original.localStorage
+}

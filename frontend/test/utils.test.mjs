@@ -3,6 +3,7 @@ import {
   formatTime, formatTimeShort,
   deviceMemoryLabel, deviceUtilizationLabel, deviceTelemetryState,
   deviceProcessSummary, deviceReservationSummary, deviceProcessLabel,
+  idleWatchdogText,
 } from '../src/shared/format.js'
 
 process.env.TZ = 'UTC'
@@ -83,3 +84,30 @@ assert.equal(
   'alice（pid 9） · python · 显存 512 MB',
 )
 assert.equal(deviceProcessLabel({ pid: 10, alive: false }), 'pid 10 · 已退出')
+
+
+// ── 持卡任务持续空闲倒计时；旧 Worker 没有字段时保持兼容 ─────────
+assert.equal(idleWatchdogText(undefined), '')
+assert.equal(idleWatchdogText(null), '')
+assert.equal(idleWatchdogText({}), '')
+assert.equal(idleWatchdogText({ phase: 'warmup' }), '')
+assert.equal(idleWatchdogText({ phase: 'active' }), '')
+assert.equal(
+  idleWatchdogText({
+    phase: 'idle', observed_idle_seconds: 65, remaining_seconds: 1735,
+  }),
+  '空闲 1m5s',
+)
+assert.equal(
+  idleWatchdogText({
+    phase: 'warning', observed_idle_seconds: 1504, remaining_seconds: 296,
+  }),
+  '⚠ 已空闲 25m4s，4m56s后回收',
+)
+assert.equal(
+  idleWatchdogText({ phase: 'terminating' }), '持续空闲回收中')
+console.log('Idle watchdog text: phases/legacy compatibility checks passed')
+assert.equal(
+  idleWatchdogText({ phase: 'warning', observed_idle_seconds: null, remaining_seconds: null }),
+  '⚠ 空闲时长未知，回收时间未知',
+)

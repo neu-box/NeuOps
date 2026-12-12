@@ -28,7 +28,7 @@ codex app-server daemon stop
 
 - 当前所选 API Key；
 - 管理员在「模型服务管理」保存、弹窗中确认的 API Base URL；
-- 完整的 `config.toml` 内容。
+- 完整的 `config.toml` 内容，并同步 `auth.json` 使用的同一密钥。
 
 脚本可以在目标机器直接执行：
 
@@ -42,10 +42,17 @@ bash codex-setup.sh
 - 先检查当前用户 `PATH` 中的 `codex` 和 `python3`；缺少任一命令就退出，
   不创建目录、不备份、不修改配置，也不会安装或启动 Codex；
 - 拒绝以 root 身份写入；
-- 如果原 `config.toml` 存在，先在同一目录创建权限 `0600` 的唯一时间戳备份，
-  例如 `~/.codex/config.toml.bak-20260825-143012-123456`；备份失败时不替换；
-- 新配置先写入同目录临时文件（`0600`），`fsync` 后原子替换；
+- 如果原 `config.toml` 或 `auth.json` 存在，先分别在同一目录创建权限 `0600`
+  的备份，两份备份使用相同的时间戳，例如
+  `config.toml.bak-20260825-143012-123456`、`auth.json.bak-20260825-143012-123456`；
+  备份失败时不替换；
+- `auth.json` 不存在时自动创建；存在时保留其他字段，更新 `OPENAI_API_KEY`
+  为当前所选密钥，并将 `auth_mode` 设为 `apikey`；原文件不是有效 JSON 对象时退出；
+- 两份新文件先写入同目录临时文件（`0600`），`fsync` 后分别原子替换；
+  中途写入失败时尝试恢复原文件，恢复失败会明确提示使用备份恢复；
 - 使用当前用户的 `$CODEX_HOME` 或 `$HOME/.codex`；
+- 配置写入成功后会尝试停止 Codex daemon；停止失败只输出提示，已写入的配置仍然保留。
+  如仍有旧 daemon 运行，请按其版本支持的方式手动停止；
 - 不向终端输出配置或密钥，也不会自动启动 Codex。
 
 下载的脚本本身包含真实密钥，请立即保存到只有你能读取的位置（建议
@@ -55,6 +62,18 @@ bash codex-setup.sh
 
 点击「下载 config.toml」，先备份已有配置，再把它合并或替换到
 `~/.codex/config.toml`；设置了 `CODEX_HOME` 时使用该目录中的配置文件。
+同时备份同目录的 `auth.json`，将其中的 `OPENAI_API_KEY` 更新为相同密钥，
+`auth_mode` 更新为 `apikey`，保留其他字段，并设置文件权限为 `0600`。
+没有该文件时创建：
+
+```json
+{
+  "auth_mode": "apikey",
+  "OPENAI_API_KEY": "sk-neuops-placeholder"
+}
+```
+
+请把占位符换成当前所选密钥；下载并执行脚本会自动完成上述同步。
 
 ### 也可以：在任务页上传脚本执行
 
@@ -73,13 +92,18 @@ HTTP 也不加密；脚本自己打印到执行日志的密钥同样会出现在
 
 ### 4. 恢复旧配置
 
-先停止 Codex daemon，再把备份文件复制回原路径：
+先停止 Codex daemon，再把同一时间戳的两份备份复制回原路径；
+下面的时间戳请换成脚本实际输出的备份时间戳：
 
 ```bash
 codex app-server daemon stop
-cp ~/.codex/config.toml.bak-20260825-143012-123456 ~/.codex/config.toml
-chmod 600 ~/.codex/config.toml
+codex_dir="${CODEX_HOME:-$HOME/.codex}"
+cp "$codex_dir/config.toml.bak-20260825-143012-123456" "$codex_dir/config.toml"
+cp "$codex_dir/auth.json.bak-20260825-143012-123456" "$codex_dir/auth.json"
+chmod 600 "$codex_dir/config.toml" "$codex_dir/auth.json"
 ```
+
+如果此前不存在某个文件，则不会为该文件生成备份；恢复时可删除脚本新建的对应文件。
 
 ### 5. 核对配置模板
 
@@ -89,7 +113,7 @@ chmod 600 ~/.codex/config.toml
 的 `/api` 地址或管理 API 的 `/api/v1` 根路径。以下示例中的主机和密钥为占位符：
 
 ```toml
-model_provider = "openai"
+model_provider = "OpenAI"
 model = "gpt-6.1-sol"
 review_model = "gpt-6.1-sol"
 web_search = "live"
@@ -98,8 +122,8 @@ openai_base_url = "http://<sub2api-host>:<port>/v1"
 [sandbox_workspace_write]
 network_access = true
 
-[model_providers.openai]
-name = "openai"
+[model_providers.OpenAI]
+name = "OpenAI"
 base_url = "http://<sub2api-host>:<port>/v1"
 model_catalog_url = "http://<sub2api-host>:<port>/v1/models"
 wire_api = "responses"
@@ -131,7 +155,8 @@ ChatGPT 登录。
 
 ## 常见问题
 
-- **401**：检查密钥是否正确、是否已撤销。
+- **401**：检查密钥是否正确、是否已撤销，以及 `config.toml` 和 `auth.json`
+  中的密钥是否一致。
 - **403**：检查账户准入、密钥状态和密钥分组权限。
 - **模型不可用**：核对模型 ID 和分组中的可用模型。
 - **连接失败**：确认填写的是当前 sub2api 的完整实际地址，且使用客户端的电脑
@@ -140,7 +165,8 @@ ChatGPT 登录。
   已有映射/加密凭据保留；后续会校验上游 ID/邮箱，指向不同实例时会明确拒绝复用。
   个人 Key/弹窗中的 LLM API Base URL 会跟随该设置更新。
 - **codex-setup.sh 拒绝执行**：脚本会在找不到 `codex`/`python3`、以 root 运行、
-  原配置备份失败或配置目录是符号链接时退出，并保持原文件不变。按提示修正后重试。
+  原配置备份失败、`auth.json` 格式错误或配置路径是符号链接时退出，不替换原文件。
+  按提示修正后重试。
 - **上传脚本被拒绝**：检查是否手动选择了节点、节点是否在线、是否保存了非 root
   的节点凭据、Worker 版本是否满足要求、脚本是否为 UTF-8 且不超过 32 KiB。
 

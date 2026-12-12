@@ -12,7 +12,7 @@ import Icon from '../../../shared/ui/Icon.vue'
 import { getTask, getTaskLogText } from '../api'
 import { getAllNodes } from '../../nodes/api'
 import { toast } from '../../../shared/store'
-import { handleCR, statusLabel, formatTime, downloadText } from '../../../shared/format'
+import { handleCR, statusLabel, formatTime, downloadText, truncateCommand } from '../../../shared/format'
 import { setPolling } from '../../../shared/composables/polling'
 
 const route = useRoute()
@@ -188,7 +188,7 @@ function exportLog() {
           </h1>
           <div class="page-desc mono" style="word-break:break-all">
             <template v-if="task">
-              <span class="text-3">[{{ nodeName }}]</span> {{ task.command }}
+              <span class="text-3">[{{ nodeName }}]</span> <span :title="task.command">{{ truncateCommand(task.command, 160) }}</span>
             </template>
             <template v-else>命令未知（任务可能已被节点清理）</template>
           </div>

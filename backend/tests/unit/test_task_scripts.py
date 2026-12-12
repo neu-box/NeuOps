@@ -15,6 +15,7 @@ import pytest
 from neuops.features.auth.repository import CredentialsRepository
 from neuops.features.nodes.pool import Nodes, Nodes_Pool, stable_node_id
 from neuops.features.tasks.repository import TaskSubmissionRepository
+from neuops.features.tasks.service import sanitize_task
 from neuops.features.tasks.scripts import (
     SCRIPT_LAUNCHER,
     SCRIPT_SUBMITTED_MESSAGE,
@@ -516,3 +517,55 @@ def test_known_owner_blocks_shared_log_when_worker_detail_missing(
     _login(client, "alice")
     assert client.get(
         f"/api/tasks/t-hist/log?node_id={NODE_ID}&raw=1").status_code == 200
+
+
+def test_script_task_whitelist_keeps_idle_watchdog_metadata():
+    watchdog = {
+        'phase': 'warning',
+        'observed_idle_seconds': 1504.2,
+        'remaining_seconds': 295.8,
+        'timeout_seconds': 1800,
+        'reason': 'idle_warning',
+    }
+    cleaned = sanitize_task({
+        'task_id': 't-script-running',
+        'user_id': 'alice',
+        'status': 'running',
+        'mode': 'script',
+        'script': 'echo SECRET',
+        'command': 'SECRET',
+        'idle_watchdog': watchdog,
+        'target': {'type': 'host', 'env': {'TOKEN': 'SECRET'}},
+    })
+    assert cleaned['idle_watchdog'] == watchdog
+    assert cleaned['command'] == '脚本任务'
+    assert 'script' not in cleaned
+    assert 'env' not in (cleaned.get('target') or {})
+
+    # Older Workers do not send the field; sanitization must not invent it.
+    legacy = sanitize_task({
+        'task_id': 't-legacy', 'user_id': 'alice', 'status': 'running',
+        'mode': 'script', 'script': 'echo SECRET',
+    })
+    assert 'idle_watchdog' not in legacy
+
+
+def test_watchdog_metadata_cannot_reintroduce_nested_task_secrets():
+    raw = {
+        'task_id': 'private', 'status': 'running', 'mode': 'script',
+        'script': 'SECRET',
+        'idle_watchdog': {
+            'phase': 'warning', 'remaining_seconds': None, 'observed_idle_seconds': 1500,
+            'reason': {'env': {'KEY': 'SECRET'}}, 'timeout_seconds': {'script': 'SECRET'},
+            'extra': {'command': 'SECRET'}, 'stdout': 'SECRET',
+            'expires_at': float('inf'), 'warning_seconds': 10 ** 400,
+        },
+    }
+    cleaned = sanitize_task(raw)
+    assert cleaned['idle_watchdog'] == {
+        'phase': 'warning', 'remaining_seconds': None, 'observed_idle_seconds': 1500,
+    }
+    assert 'SECRET' not in str(cleaned)
+    raw['mode'] = 'command'
+    raw.pop('script')
+    assert 'SECRET' not in str(sanitize_task(raw))

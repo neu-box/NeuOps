@@ -9,7 +9,7 @@
  */
 import { computed } from 'vue'
 import Icon from '../../../shared/ui/Icon.vue'
-import { statusLabel, etaText } from '../../../shared/format'
+import { statusLabel, etaText, idleWatchdogText, truncateCommand } from '../../../shared/format'
 
 const props = defineProps({
   tasks: { type: Array, default: () => [] },
@@ -51,15 +51,21 @@ const checkedCount = computed(() => props.checked.length)
         <template v-if="task.status === 'running'">▶</template>
         <template v-else>{{ task.position ?? '?' }}</template>
       </span>
-      <span v-if="showNode" class="text-3 small ellipsis" style="width:84px;flex:none"
-            :title="task.node_name">{{ task.node_name }}</span>
-      <span class="user" :class="{ me: task.user_id === myUsername }"
-            :title="task.user_id">{{ task.user_id || '?' }}</span>
-      <span class="cmd" :title="task.command">{{ task.command }}</span>
-      <span v-if="task.status === 'queued' && task.eta != null" class="eta">
-        {{ etaText(task.eta) }}
-      </span>
-      <span class="badge" :class="task.status"><span class="dot" />{{ statusLabel(task.status) }}</span>
+      <div class="queue-content">
+        <div class="queue-identity">
+          <span class="user" :class="{ me: task.user_id === myUsername }" :title="task.user_id">{{ task.user_id || '?' }}</span>
+          <span v-if="showNode" class="queue-node text-3 small" :title="task.node_name">{{ task.node_name }}</span>
+        </div>
+        <span class="cmd" :title="task.command">{{ truncateCommand(task.command) }}</span>
+      </div>
+      <div class="queue-meta">
+        <span class="badge" :class="task.status"><span class="dot" />{{ statusLabel(task.status) }}</span>
+        <span v-if="task.timeout_seconds > 0" class="text-3 small" title="设置了 timeout，可参与限时任务窗口优先调度">限时任务</span>
+        <span v-if="task.status === 'queued' && task.eta != null" class="eta">{{ etaText(task.eta) }}</span>
+        <span v-if="idleWatchdogText(task.idle_watchdog)" class="watchdog small"
+              :class="{ 'text-danger': ['warning', 'terminating'].includes(task.idle_watchdog.phase) }"
+              :title="idleWatchdogText(task.idle_watchdog)">{{ idleWatchdogText(task.idle_watchdog) }}</span>
+      </div>
       <span class="actions">
         <button v-if="task.status === 'completed' || task.status === 'failed'"
                 class="btn btn-ghost btn-icon"
@@ -70,7 +76,9 @@ const checkedCount = computed(() => props.checked.length)
           <Icon name="star" :size="13" />
         </button>
         <button v-if="task.status === 'completed' || task.status === 'failed'"
-                class="btn btn-ghost btn-icon" title="重新执行此命令"
+                class="btn btn-ghost btn-icon"
+                :disabled="task.submission_kind === 'script' || task.mode === 'script'"
+                :title="task.submission_kind === 'script' || task.mode === 'script' ? '脚本任务请重新上传文件' : '重新执行此命令'"
                 @click.stop="emit('rerun', task)">
           <Icon name="play" :size="13" />
         </button>
@@ -78,3 +86,22 @@ const checkedCount = computed(() => props.checked.length)
     </div>
   </div>
 </template>
+
+<style scoped>
+.queue-row { display: grid; grid-template-columns: 16px 26px minmax(0, 1fr) minmax(60px, 130px) auto; gap: 8px; min-width: 0; }
+.queue-row .pos { width: auto; }
+.queue-content { min-width: 0; }
+.queue-identity { display: flex; gap: 8px; align-items: center; min-width: 0; margin-bottom: 3px; }
+.queue-identity .user { width: auto; max-width: 100%; flex: 0 1 auto; }
+.queue-node { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-content .cmd { display: block; }
+.queue-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; min-width: 0; }
+.watchdog { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.queue-row .actions { gap: 0; }
+@media (max-width: 700px) {
+  .queue-row { grid-template-columns: 16px 22px minmax(0, 1fr) auto; }
+  .queue-meta { grid-column: 3; flex-direction: row; flex-wrap: wrap; justify-content: flex-start; }
+  .queue-row .actions { grid-column: 4; grid-row: 1 / 3; opacity: 1; }
+}
+@media (hover: none) { .queue-row .actions { opacity: 1; } }
+</style>

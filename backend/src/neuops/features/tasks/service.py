@@ -12,6 +12,7 @@ request-body / script keys are always removed.
 
 from __future__ import annotations
 
+import math
 from typing import Any, Iterable
 
 from neuops.features.tasks.scripts import (
@@ -35,7 +36,7 @@ _SCRIPT_PUBLIC_TASK_FIELDS = (
     "est_time", "cpu", "mem", "mem_unit", "device_num", "devices",
     "device_ids", "created_at", "started_at", "finished_at", "queued_at",
     "timeout_seconds", "effective_timeout_seconds", "duration_seconds",
-    "kind", "mode", "queue_name", "result",
+    "idle_watchdog", "kind", "mode", "queue_name", "result",
 )
 _SCRIPT_PUBLIC_RESULT_FIELDS = (
     "returncode", "timed_out", "duration_seconds", "elapsed_seconds",
@@ -47,6 +48,39 @@ _SCRIPT_PUBLIC_RESULT_FIELDS = (
 _PUBLIC_TARGET_FIELDS = (
     "type", "container", "image", "workdir", "user", "network",
 )
+
+_WATCHDOG_FIELDS = (
+    "phase", "reason", "observed_idle_seconds", "remaining_seconds",
+    "warmup_remaining_seconds", "timeout_seconds", "warning_seconds",
+    "sample_interval_seconds", "utilization_threshold_percent",
+    "last_observation_at", "idle_since_at", "expires_at",
+)
+
+
+def _copy_public_watchdog(cleaned: dict, task: dict) -> None:
+    """Do not let nested future metadata re-expose script bodies or env."""
+    cleaned.pop("idle_watchdog", None)
+    raw = task.get("idle_watchdog")
+    if not isinstance(raw, dict):
+        return
+    safe = {}
+    for key in _WATCHDOG_FIELDS:
+        if key not in raw:
+            continue
+        value = raw[key]
+        if value is None:
+            safe[key] = None
+        elif key in ("phase", "reason"):
+            if isinstance(value, str) and len(value) <= 128:
+                safe[key] = value
+        elif type(value) in (int, float):
+            try:
+                if math.isfinite(value):
+                    safe[key] = value
+            except OverflowError:
+                pass
+    if safe:
+        cleaned["idle_watchdog"] = safe
 
 
 def public_target(target: Any) -> dict | None:
@@ -87,6 +121,7 @@ def _base_task(task: dict) -> dict:
     result = _public_result(task.get("result"))
     if result is not None:
         cleaned["result"] = result
+    _copy_public_watchdog(cleaned, task)
     return cleaned
 
 
@@ -118,6 +153,7 @@ def _script_task(task: dict, metadata: dict | None) -> dict:
     cleaned["submission_kind"] = "script"
     cleaned["script_name"] = name
     cleaned["command"] = name
+    _copy_public_watchdog(cleaned, task)
     return cleaned
 
 

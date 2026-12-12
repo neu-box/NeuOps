@@ -119,6 +119,46 @@ export function etaText(eta) {
   return eta > 0 ? `⏳ ~${eta}min` : '⏳ 即将执行'
 }
 
+function compactDuration(seconds) {
+  if (seconds == null || seconds === '') return '未知'
+  const value = Number(seconds)
+  if (!Number.isFinite(value) || value < 0) return '未知'
+  const total = Math.round(value)
+  if (total >= 3600) {
+    const h = Math.floor(total / 3600)
+    const m = Math.floor((total % 3600) / 60)
+    return `${h}h${m > 0 ? m + 'm' : ''}`
+  }
+  if (total >= 60) return `${Math.floor(total / 60)}m${total % 60 > 0 ? total % 60 + 's' : ''}`
+  return `${total}s`
+}
+
+/** Presentation only: submissions, reruns and the API retain the full command. */
+export function truncateCommand(command, limit = 120) {
+  const text = String(command ?? '').replace(/\s+/g, ' ').trim()
+  const chars = Array.from(text)
+  return chars.length > limit ? chars.slice(0, limit).join('') + '…' : text
+}
+
+/** Worker 的持卡任务持续空闲倒计时；旧响应没有该字段时返回空串。 */
+export function idleWatchdogText(watchdog) {
+  if (!watchdog || !watchdog.phase) return ''
+  const observed = compactDuration(watchdog.observed_idle_seconds)
+  const remaining = compactDuration(watchdog.remaining_seconds)
+  switch (watchdog.phase) {
+    case 'warning':
+      return `⚠ ${observed === '未知' ? '空闲时长未知' : `已空闲 ${observed}`}，${remaining === '未知' ? '回收时间未知' : `${remaining}后回收`}`
+    case 'idle':
+      return observed === '未知' ? '空闲时长未知' : `空闲 ${observed}`
+    case 'terminating':
+      return '持续空闲回收中'
+    case 'unknown':
+      return '空闲状态未知'
+    default:
+      return ''
+  }
+}
+
 export function downloadText(filename, text, mime = 'text/plain') {
   const blob = new Blob([text], { type: `${mime};charset=utf-8` })
   const url = URL.createObjectURL(blob)
