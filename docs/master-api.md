@@ -129,6 +129,29 @@ CLI 创建、无本地文件名的脚本任务显示为“脚本任务”。
 > NeuOps 不再提供 root 工单审批/执行通道。普通队列拒绝 `user_id=root`；
 > 节点特权操作应由外部运维流程直接管理，NeuOps 不作为提权入口。
 
+## 讨论区
+
+所有接口均需登录。下表路径相对于 `/api/discussions`，页码从 1 开始，每页 20 条。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | 空路径 | `status=all/open/closed/mine`，`q` 搜索标题和正文，`page` 分页；置顶优先，按创建时间倒序 |
+| POST | 空路径 | 发起讨论，返回 201 和 `{id}` |
+| GET | `/<id>` | 详情、各选项计数、参与人数、本人回答、评论（按 `page` 取最新在前的一页） |
+| PUT | `/<id>/vote` | `{option_ids: [1, 2], answer: "..."}`，覆盖本人上一份投票 |
+| GET | `/<id>/answers` | 仅发起人、管理员可分页查看非空填空回答及回答者，返回 `{items, more}` |
+| POST | `/<id>/comments` | `{body}` 发表评论 |
+| DELETE | `/<id>/comments/<cid>` | 评论本人或管理员删除 |
+| PUT | `/<id>/close` | 发起人或管理员关闭，`{conclusion}` 可留空，之后可补写一次 |
+| PUT | `/<id>/pin` | 管理员设置 `{pinned: true/false}` |
+| DELETE | `/<id>` | 管理员删除讨论，级联删除投票和评论 |
+
+创建参数：`title` 必填，`body` 可选，`poll_type` 为 `none`（默认）、`single`、
+`multiple` 或 `text`。选择题须提供 2～20 个互异字符串组成的 `options`，
+可附加填空问题 `prompt` 和布尔值 `answer_required`。仅填空时回答必填。
+`deadline` 为可选的 Unix 秒时间戳，达到截止时间即视为关闭；关闭后提交或修改投票、
+新增评论返回 409。投票按账号去重，多选统计分母是参与人数。
+
 ## 报账/发票与支付记录
 
 没有审批、财务审核或付款流程；记录只有 `draft`（草稿）和 `submitted`
@@ -277,7 +300,7 @@ PDF/JPEG/PNG/WebP；`travel_approval` 另接受 Word（强制下载），拒绝 
 
 ```json
 {"status":"ok","service":"neuops","role":"master","api_version":2,
- "version":"0.2.0","schema_version":12}
+ "version":"0.2.0","schema_version":13}
 ```
 
 ## 与 worker 的兼容

@@ -27,6 +27,7 @@ frontend/                    Vue 3 + Vite（独立构建；不进入 Python 包�
 │       ├── nodes/           pages/AdminNodesView + components/NodeList + api.js
 │       ├── tasks/           pages + components + api.js
 │       ├── reimbursements/  pages + components + uploads.js + api.js + composables/
+│       ├── discussions/     pages + components + api.js
 │       ├── llm/             pages + components + api.js
 │       └── dashboard/       pages/DashboardView + api.js
 ├── test/                    Vue 组件 setup 源码级测试（node 直接执行）
@@ -47,13 +48,14 @@ backend/
 │   │   ├── sqlite_runtime.py
 │   │   ├── crypto.py        SECRET_KEY 派生 Fernet
 │   │   └── paths.py         runtime/frontend dist/content 路径
-│   ├── migrations/          0001–0010 SQL（历史文件内容/checksum 不变）
+│   ├── migrations/          0001–0013 SQL（历史文件内容/checksum 不变）
 │   └── features/
 │       ├── auth/            api / permissions / repository / mailer
 │       ├── users/           admin API（复用 auth repository）
 │       ├── nodes/           pool / config_store / compat / api
 │       ├── tasks/           api / service / repository / scripts
 │       ├── reimbursements/  api / service / repository / files / export
+│       ├── discussions/     api / models / repository
 │       └── llm/             api / client / service / store / codex
 └── tests/unit/              后端、API、迁移与外部客户端测试
 
@@ -80,8 +82,8 @@ deploy/                      部署入口、初始化、systemd/nginx/配置示�
 
 | 类型 | 路径 | 说明 |
 |---|---|---|
-| 页面 | `/`、`/tasks`、`/reimbursements`、`/settings`、`/sub2api`、`/admin/*` | SPA 回退 |
-| API | `/api/auth/*`、`/api/tasks/*`、`/api/nodes/*`、`/api/reimbursements/*`、`/api/admin/*`、`/api/integrations/*` | JSON，需 session |
+| 页面 | `/`、`/tasks`、`/reimbursements`、`/discussions`、`/settings`、`/sub2api`、`/admin/*` | SPA 回退 |
+| API | `/api/auth/*`、`/api/tasks/*`、`/api/nodes/*`、`/api/reimbursements/*`、`/api/discussions/*`、`/api/admin/*`、`/api/integrations/*` | JSON，需 session |
 | 内容 | `/api/content/overview`、`/api/guides/llm-usage` | 运行时读取 `content/*.md` |
 | 健康检查 | `/healthz`、`/api/healthz` | 无需登录 |
 | 报账附件 | `/api/reimbursements/<id>/attachments/<aid>/file` | 登录 + 属主/管理员校验后读取 |

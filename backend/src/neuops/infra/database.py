@@ -67,6 +67,14 @@ REQUIRED_COLUMNS = {
         "id", "reimbursement_id", "kind", "stored_name",
         "original_name", "content_type", "size_bytes", "created_at",
     ),
+    "discussions": (
+        "id", "author_id", "title", "body", "poll_type", "prompt",
+        "answer_required", "pinned", "created_at", "deadline", "closed_at", "conclusion",
+    ),
+    "discussion_options": ("discussion_id", "id", "label"),
+    "discussion_votes": ("discussion_id", "user_id", "answer", "updated_at"),
+    "discussion_choices": ("discussion_id", "user_id", "option_id"),
+    "discussion_comments": ("id", "discussion_id", "user_id", "body", "created_at"),
 }
 # Neu Box 0.2.2 / schema v1 的原始结构：仅在接管“已有业务表但没有
 # schema_migrations”的旧数据库时校验，避免后续迁移新增的表阻止数据迁移。
@@ -110,6 +118,9 @@ REQUIRED_INDEXES = (
     "idx_reimb_status",
     "idx_reimb_category",
     "idx_reimb_att_record",
+    "idx_discussions_order",
+    "idx_discussion_choices_option",
+    "idx_discussion_comments_time",
 )
 
 

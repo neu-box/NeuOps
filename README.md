@@ -1,7 +1,7 @@
 # NeuOps (Master)
 
 NeuOps 是 Neu Box 的中心节点与 Web 控制台：节点池、任务转发、报账/发票与
-支付凭证记录、用户权限和节点凭据，并提供受准入控制的 sub2api 账户/个人 Key
+支付凭证记录、讨论与投票、用户权限和节点凭据，并提供受准入控制的 sub2api 账户/个人 Key
 管理。报账只有草稿/已提交两种状态，不包含审批、财务审核或付款流程。
 Worker 与 sub2api 都是与 NeuOps 平级的外部 API 服务；NeuOps 只通过公开
 HTTP API 调用它们，不读取其数据库、不维护其进程。
@@ -26,7 +26,7 @@ worker / sub2api，也不访问它们除公开 API 以外的数据。
 ```text
 frontend/             Vue 3 + Vite 前端源码
 ├── src/shared/       共享 UI、HTTP、格式化、轮询、会话状态
-├── src/features/     按业务：auth/users/nodes/tasks/reimbursements/llm/dashboard
+├── src/features/     按业务：auth/users/nodes/tasks/reimbursements/discussions/llm/dashboard
 │   └── reimbursements/composables/  详情页表单/上传控制
 ├── test/             组件 setup 源码级测试
 └── dist/             前端构建产物（不放进 Python 包）
@@ -36,8 +36,8 @@ backend/              Flask 后端项目
 │   ├── app.py        应用工厂：/api、SPA、内容接口
 │   ├── cli.py        serve / db / admin 命令
 │   ├── infra/        数据库连接、迁移引擎、加密、路径
-│   ├── migrations/   0001–0010 SQL
-│   └── features/     auth/users/nodes/tasks/reimbursements/llm
+│   ├── migrations/   0001–0013 SQL
+│   └── features/     auth/users/nodes/tasks/reimbursements/discussions/llm
 └── tests/unit/       后端/API/迁移/脚本安全测试
 content/              overview.md 公告 + llm-usage.md Codex 教程（运行时读取）
 docs/                 API 与架构说明
@@ -49,7 +49,7 @@ docs/                 API 与架构说明
 
 - 浏览器页面：`/tasks`、`/reimbursements`、`/settings` 等由 SPA 路由处理；
 - 业务 API：`/api/auth/*`、`/api/tasks/*`、`/api/nodes/*`、
-  `/api/reimbursements/*`、`/api/admin/*`、`/api/integrations/*`；
+  `/api/reimbursements/*`、`/api/discussions/*`、`/api/admin/*`、`/api/integrations/*`；
 - 健康检查：`/healthz` 与 `/api/healthz`；
 - 报账附件：只经 `/api/reimbursements/<id>/attachments/<aid>/file` 读取，
   需要登录并通过属主/管理员校验；不存在公开静态目录。
@@ -89,13 +89,24 @@ npm run build      # 输出 frontend/dist
 部署的静态目录。若目录不存在，页面路由返回带构建提示的 503，API 不受影响。
 
 页面：`/` 概览 · `/tasks` 任务（我的队列/主队列/日志） ·
-`/reimbursements` 报账（列表 + 新建/详情） · `/sub2api` 个人模型服务 ·
+`/reimbursements` 报账（列表 + 新建/详情） · `/discussions` 讨论区 · `/sub2api` 个人模型服务 ·
 `/settings` 个人设置（邮箱、节点凭据） · `/admin/users`、`/admin/nodes`、
 `/admin/sub2api`（仅管理员）。
 
 生产环境可由 Flask 直接托管 `frontend/dist`，也可使用 Nginx 等网关：静态页面走
 `frontend/dist`，仅 `/api/` 与 `/healthz` 转发到后端。示例见
 `deploy/nginx/neuops.conf.example`。
+
+### 讨论区
+
+登录用户均可发起纯文字讨论，或在一个讨论里发起一次单选、多选或填空投票。
+选择题支持 2～20 个选项，可附加一个选填或必填问题。投票形式和选项发布后固定。
+同一账号只计一人，改票会替换原回答。多选占比按参与人数计算，合计可超过 100%。
+
+- 公开评论和汇总对登录用户可见。填空内容仅回答者本人、发起人和管理员可见。
+- 可设置自动截止时间。发起人和管理员也能提前关闭讨论、填写或事后补充结论。
+  关闭后保留统计和历史，不再接受投票、改票或新评论。
+- 用户可删除本人评论。管理员可删除任意评论、置顶或删除整个讨论。
 
 ### 报账记录与附件
 
@@ -329,7 +340,7 @@ runtime/
 
 ### 历史迁移与数据兼容
 
-当前 schema 为 12。`0004_ops_tickets.sql` 保留在迁移历史中；已部署数据库的
+当前 schema 为 13。`0004_ops_tickets.sql` 保留在迁移历史中；已部署数据库的
 迁移校验和数据不会被破坏；旧 ops 表及历史行保留在库中，但新版本不再注册
 相关 API、页面或后台执行器，也不会主动删除这些数据。
 `0006_sub2api_integration.sql` 保存加密后的服务 token 与用户映射，
@@ -337,6 +348,7 @@ runtime/
 `0009_reimbursements.sql` 新增报账记录与附件元数据表；
 `0011_reimbursement_requirements.sql` 增加学号与审批表、行程单附件类型，保留现有附件。
 `0012_reimbursement_project_group.sql` 增加项目组，已有记录在下次编辑或提交时补齐。
+`0013_discussions.sql` 新增讨论、选项、答卷、选择明细和评论表及索引。
 `0010_task_submission_scripts.sql` 只给任务提交登记增加脚本元数据，不修改
 旧迁移 checksum，也不保存上传脚本正文。旧 `experiments`/`folders` 表和历史行保留；实验 API、页面、
 保存实验按钮与公开上传 URL 已移除。如确认不再需要旧数据，可在独立备份后

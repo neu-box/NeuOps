@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { authRO } from '../store'
 import Icon from './Icon.vue'
@@ -12,12 +12,15 @@ defineEmits(['toggle-theme', 'logout'])
 const route = useRoute()
 const user = computed(() => authRO.user)
 const isAdmin = computed(() => user.value?.role === 'admin')
+const mobileMenu = ref(false)
+watch(() => route.fullPath, () => { mobileMenu.value = false })
 
 const nav = computed(() => {
   const items = [
     { name: 'dashboard', label: '概览', icon: 'grid' },
     { name: 'tasks', label: '任务', icon: 'terminal' },
     { name: 'reimbursements', label: '报账', icon: 'receipt' },
+    { name: 'discussions', label: '讨论区', icon: 'inbox' },
   ]
   items.push({ name: 'sub2api', label: '共享LLM账号池', icon: 'key' })
   return items
@@ -30,6 +33,7 @@ const adminNav = [
 
 function isActive(name) {
   if (route.name === name) return true
+  if (name === 'discussions' && route.name === 'discussion-detail') return true
   // 报账新建/详情也高亮“报账”
   if (name === 'reimbursements'
       && ['reimbursement-new', 'reimbursement-detail'].includes(route.name)) return true
@@ -39,8 +43,15 @@ function isActive(name) {
 </script>
 
 <template>
-  <div class="shell">
-    <aside class="sidebar">
+  <div class="shell" :class="{ 'discussion-shell': isActive('discussions') }">
+    <aside class="sidebar" :class="{ expanded: mobileMenu }">
+      <button class="mobile-nav btn btn-ghost" :aria-expanded="mobileMenu"
+              @click="mobileMenu = !mobileMenu">
+        <span>NeuOps</span>
+        <span class="grow" />
+        <span>导航</span>
+        <Icon :name="mobileMenu ? 'close' : 'chevron-down'" />
+      </button>
       <div class="brand">
         <div class="brand-mark">NO</div>
         <div>
@@ -50,12 +61,12 @@ function isActive(name) {
       </div>
 
       <nav>
-        <div v-for="item in nav" :key="item.name"
+        <RouterLink v-for="item in nav" :key="item.name"
              class="nav-item" :class="{ active: isActive(item.name) }"
-             @click="$router.push({ name: item.name })">
+             :to="{ name: item.name }" @click="mobileMenu = false">
           <Icon :name="item.icon" :size="16" />
           <span>{{ item.label }}</span>
-        </div>
+        </RouterLink>
 
         <div v-if="isAdmin" class="nav-section">管理</div>
         <div v-for="item in (isAdmin ? adminNav : [])" :key="item.name"
@@ -96,3 +107,19 @@ function isActive(name) {
     </main>
   </div>
 </template>
+
+<style scoped>
+.sidebar { overflow-y: auto; }
+.mobile-nav { display: none; }
+:global(.discussion-shell ~ .toast-stack) { top: auto; bottom: 18px; max-width: calc(100% - 36px); pointer-events: none; }
+@media (max-width: 760px) {
+  .discussion-shell { display: block; }
+  .discussion-shell .sidebar { position: static; width: 100%; padding: 6px 12px; border: 0; border-bottom: 1px solid var(--border); }
+  .discussion-shell .mobile-nav { display: flex; padding: 7px 4px; }
+  .mobile-nav span:first-child { color: var(--accent); font-weight: 700; font-size: 15px; }
+  .discussion-shell .brand, .discussion-shell .sidebar:not(.expanded) nav,
+  .discussion-shell .sidebar:not(.expanded) .sidebar-footer { display: none; }
+  .discussion-shell .sidebar-footer { margin-top: 8px; }
+  .discussion-shell .main { margin: 0; width: 100%; padding: 18px 14px 36px; }
+}
+</style>

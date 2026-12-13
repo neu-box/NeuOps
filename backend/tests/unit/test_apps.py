@@ -44,7 +44,7 @@ def test_master_app_health_and_frontend_boundary(tmp_path, monkeypatch):
     assert health.status_code == 200
     assert health.json["role"] == "master"
     assert health.json["api_version"] == API_VERSION
-    assert health.json["schema_version"] == 12
+    assert health.json["schema_version"] == 13
     assert client.get("/").status_code == 200
     assert b"NeuOps SPA" in client.get("/").data
     # SPA page paths no longer collide with API routes.

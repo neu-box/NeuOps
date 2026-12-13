@@ -102,6 +102,7 @@ def create_app() -> flask.Flask:
     # Import blueprints only after environment loading and schema validation.
     from neuops.features.users.api import admin_bp
     from neuops.features.auth.api import auth_bp, login_required
+    from neuops.features.discussions.api import discussions_bp
     from neuops.features.llm.api import integrations_bp
     from neuops.features.nodes.api import nodes_bp
     from neuops.features.reimbursements.api import reimbursement_bp
@@ -113,6 +114,7 @@ def create_app() -> flask.Flask:
                            name="api_tasks")
     app.register_blueprint(nodes_bp, url_prefix=f"{API_PREFIX}/nodes",
                            name="api_nodes")
+    app.register_blueprint(discussions_bp, url_prefix=f"{API_PREFIX}/discussions")
     app.register_blueprint(reimbursement_bp,
                            url_prefix=f"{API_PREFIX}/reimbursements",
                            name="api_reimbursements")
