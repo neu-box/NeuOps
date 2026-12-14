@@ -109,6 +109,11 @@ export function memToGB(raw) {
   return n
 }
 
+export function estimatedRuntimeText(minutes) {
+  const value = Number(minutes)
+  return Number.isInteger(value) && value > 0 ? `${value} 分钟` : '未设置'
+}
+
 export function etaText(eta) {
   if (eta == null) return ''
   if (eta >= 60) {

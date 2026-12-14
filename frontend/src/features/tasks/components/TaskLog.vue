@@ -7,7 +7,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from '../../../shared/ui/Icon.vue'
 import { getTaskLogText } from '../api'
 import { toast } from '../../../shared/store'
-import { handleCR, statusLabel, formatTime, downloadText, etaText, idleWatchdogText, truncateCommand } from '../../../shared/format'
+import { handleCR, statusLabel, formatTime, downloadText, estimatedRuntimeText, etaText, idleWatchdogText, truncateCommand } from '../../../shared/format'
 import { setPolling } from '../../../shared/composables/polling'
 
 const props = defineProps({
@@ -192,6 +192,7 @@ function formatTimeout(seconds) {
           <template v-if="task.devices && task.devices.length">（{{ task.devices.join(', ') }}）</template>
         </span>
         <span class="k">创建</span><span class="v">{{ formatTime(task.created_at) }}</span>
+        <span class="k">预估耗时</span><span class="v">{{ estimatedRuntimeText(task.est_time) }}</span>
         <span class="k">执行超时</span><span class="v">{{ task.timeout_seconds ? formatTimeout(task.timeout_seconds) : '不限' }}</span>
         <template v-if="task.effective_timeout_seconds && task.effective_timeout_seconds !== task.timeout_seconds">
           <span class="k">节点生效上限</span><span class="v">{{ formatTimeout(task.effective_timeout_seconds) }}</span>

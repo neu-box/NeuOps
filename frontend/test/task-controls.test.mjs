@@ -140,6 +140,19 @@ try {
   assert.ok(timeoutHTML.includes('优先调度'))
   assert.doesNotMatch(timeoutHTML, /<details[^>]*\bopen\b/)
 
+  const taskLog = component('../src/features/tasks/components/TaskLog.vue', {}, true)
+  const queued = await renderToString(Vue.createSSRApp(taskLog, {
+    task: { status: 'queued', est_time: 140, eta: 30, timeout_seconds: 3600 },
+  }))
+  assert.match(queued, /预估耗时<\/span><span class="v">140 分钟/)
+  assert.ok(queued.includes(format.etaText(30)))
+  assert.ok(queued.includes('1 小时'))
+  for (const est_time of [0, undefined]) {
+    const running = await renderToString(Vue.createSSRApp(taskLog, { task: { status: 'running', est_time } }))
+    assert.match(running, /预估耗时<\/span><span class="v">未设置/)
+    assert.ok(!running.includes('预计等待'))
+  }
+
   for (const value of ['', ' ', null, undefined]) assert.deepEqual(timeoutParams(value), {})
   for (const value of [0, -1, 'bad', 'Infinity', true, MAX_TIMEOUT_SECONDS + 1]) assert.throws(() => timeoutParams(value))
   assert.deepEqual(timeoutParams('12.5'), { timeout: 12.5 })

@@ -12,7 +12,7 @@ import Icon from '../../../shared/ui/Icon.vue'
 import { getTask, getTaskLogText } from '../api'
 import { getAllNodes } from '../../nodes/api'
 import { toast } from '../../../shared/store'
-import { handleCR, statusLabel, formatTime, downloadText, truncateCommand } from '../../../shared/format'
+import { handleCR, statusLabel, formatTime, downloadText, estimatedRuntimeText, truncateCommand } from '../../../shared/format'
 import { setPolling } from '../../../shared/composables/polling'
 
 const route = useRoute()
@@ -224,6 +224,7 @@ function exportLog() {
           <template v-if="task.devices && task.devices.length">（{{ task.devices.join(', ') }}）</template>
         </span>
         <span class="k">创建</span><span class="v">{{ formatTime(task.created_at) }}</span>
+        <span class="k">预估耗时</span><span class="v">{{ estimatedRuntimeText(task.est_time) }}</span>
         <span class="k">状态</span>
         <span class="v">
           {{ statusLabel(task.status) }}
