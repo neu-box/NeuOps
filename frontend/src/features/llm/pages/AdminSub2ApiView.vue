@@ -9,6 +9,9 @@
 import { computed, onMounted, ref } from 'vue'
 import Icon from '../../../shared/ui/Icon.vue'
 import Modal from '../../../shared/ui/Modal.vue'
+import Drawer from '../../../shared/ui/Drawer.vue'
+import UsageHistory from '../components/UsageHistory.vue'
+import UsageSummary from '../components/UsageSummary.vue'
 import {
   adminGetService, adminSaveService, adminGetConnection, adminConnect,
   adminDisconnect, adminListUsers, adminListGroups, adminListLinks,
@@ -28,6 +31,17 @@ const total = ref(0)
 const page = ref(1)
 const search = ref('')
 const loading = ref(false)
+const usageTarget = ref(null)
+const usageRevision = ref(0)
+
+function openUsage(id, label) {
+  if (!Number.isSafeInteger(id) || id <= 0) return
+  usageTarget.value = { id, label }
+}
+
+function closeUsage() {
+  usageTarget.value = null
+}
 
 const connectForm = ref({ email: '', password: '' })
 const connectBusy = ref(false)
@@ -45,6 +59,9 @@ const bindForm = ref({ upstream_user_id: '', email: '', password: '' })
 const connected = computed(() => !!connection.value?.connected)
 const pages = computed(() => Math.max(1, Math.ceil(total.value / 20)))
 const groupName = (id) => groups.value.find(g => g.id === id)?.name || `#${id}`
+const localNames = computed(() => new Map(
+  links.value.map(link => [link.local_user_id, link.local_username]),
+))
 
 async function loadService() {
   try {
@@ -65,6 +82,7 @@ async function saveService() {
     service.value = data.service
     serviceForm.value.base_url = data.service?.base_url || baseUrl
     if (data.service?.changed) {
+      closeUsage()
       connection.value = { connected: false }
       users.value = []
       groups.value = []
@@ -130,6 +148,7 @@ async function disconnect() {
   if (!window.confirm('断开后 NeuOps 将停止管理 sub2api；上游账户和 Key 不会被删除。')) return
   try {
     await adminDisconnect()
+    closeUsage()
     connection.value = { connected: false }
     users.value = []
     groups.value = []
@@ -278,7 +297,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div class="card">
+    <div class="card connection">
       <div class="card-head">
         <Icon name="server" :size="14" />
         <span class="card-title">连接配置</span>
@@ -303,7 +322,7 @@ onMounted(async () => {
             管理：{{ service.admin_base_url }}
           </span>
         </div>
-        <div v-if="connected" class="row" style="gap:10px;margin-bottom:10px">
+        <div v-if="connected" class="row wrap" style="gap:10px;margin-bottom:10px">
           <span class="badge completed"><span class="dot" />已连接</span>
           <span class="mono text-2">{{ connection.admin_email }}</span>
           <span class="text-3 small mono">{{ connection.base_url }}</span>
@@ -363,7 +382,10 @@ onMounted(async () => {
                 </tr>
                 <tr v-for="u in users" :key="u.id">
                   <td>
-                    <div class="cell-main">{{ u.email }}</div>
+                    <button class="user-link" title="查看用量和调用记录"
+                            @click="openUsage(u.id, u.email || u.username)">
+                      {{ u.email || u.username || '#' + u.id }}
+                    </button>
                     <div class="text-3 small mono">#{{ u.id }} · {{ u.username || '—' }}</div>
                   </td>
                   <td>
@@ -378,14 +400,16 @@ onMounted(async () => {
                     <span v-if="!(u.allowed_groups || []).length">默认</span>
                   </td>
                   <td class="text-3 small">
-                    <span v-if="u.mapping?.state === 'active'" class="badge completed">
-                      {{ u.mapping.local_user_id }}
+                    <span v-if="u.mapping?.state === 'active'" class="badge completed mapped-name"
+                          :title="u.mapping.local_user_id">
+                      {{ localNames.get(u.mapping.local_user_id) || '已绑定' }}
                     </span>
                     <span v-else-if="u.mapping?.state === 'conflict'" class="badge offline">冲突</span>
                     <span v-else>未绑定</span>
                   </td>
                   <td>
                     <div class="row" style="justify-content:flex-end;gap:6px">
+                      <button class="btn btn-sm" @click="openUsage(u.id, u.email || u.username)">查看用量</button>
                       <button class="btn btn-ghost btn-sm" @click="openEdit(u)">额度/分组</button>
                       <button class="btn btn-sm" :class="u.status === 'active' ? 'btn-danger' : 'btn-primary'"
                               :disabled="u.role === 'admin'"
@@ -432,7 +456,12 @@ onMounted(async () => {
                 </tr>
                 <tr v-for="link in links" :key="link.local_user_id">
                   <td>
-                    <div class="cell-main">{{ link.local_username || link.local_user_id }}</div>
+                    <button v-if="link.state === 'active' && link.upstream_user_id"
+                            class="user-link" title="查看用量和调用记录"
+                            @click="openUsage(link.upstream_user_id, link.upstream_email)">
+                      {{ link.local_username || link.local_user_id }}
+                    </button>
+                    <div v-else class="cell-main">{{ link.local_username || link.local_user_id }}</div>
                     <div class="text-3 small mono">{{ link.local_email || '无邮箱' }}</div>
                   </td>
                   <td class="text-3 small">
@@ -467,6 +496,20 @@ onMounted(async () => {
         </div>
       </div>
     </template>
+
+    <Drawer v-if="connected && usageTarget" :key="usageTarget.id" :model-value="true"
+            title="用户用量" wide @update:model-value="closeUsage">
+      <template #description>
+        <div class="usage-identity">
+          <span>{{ usageTarget.label }} · #{{ usageTarget.id }}</span>
+          <button class="btn btn-ghost btn-icon" title="刷新用量" aria-label="刷新用量" @click="usageRevision++">
+            <Icon name="refresh" :size="14" />
+          </button>
+        </div>
+      </template>
+      <UsageSummary :admin-user-id="usageTarget.id" :revision="usageRevision" @denied="closeUsage" />
+      <UsageHistory :admin-user-id="usageTarget.id" :revision="usageRevision" @denied="closeUsage" />
+    </Drawer>
 
     <Modal v-model="editOpen" title="上游用户额度/分组" wide>
       <p class="text-2" style="margin-top:0">
@@ -527,3 +570,40 @@ onMounted(async () => {
     </Modal>
   </div>
 </template>
+
+<style scoped>
+.page-head, .page-actions, .card-head { flex-wrap: wrap; }
+.page-actions { max-width: 100%; }
+.connection, .usage-identity { overflow-wrap: anywhere; }
+.usage-identity { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); }
+.user-link {
+  display: block;
+  padding: 0;
+  max-width: 240px;
+  min-width: 110px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  text-align: left;
+  font: inherit;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.user-link:hover { text-decoration: underline; }
+.table .btn { white-space: nowrap; }
+.mapped-name { max-width: 130px; overflow-wrap: anywhere; white-space: normal; }
+.table td:first-child { min-width: 150px; overflow-wrap: anywhere; }
+.table td:last-child .row { flex-wrap: wrap; }
+.table td:last-child { min-width: 132px; }
+@media (max-width: 1250px) {
+  .table th, .table td { padding-inline: 8px; }
+  .table td:first-child { min-width: 140px; }
+  .table td:last-child { min-width: 166px; }
+  .mapped-name { max-width: 80px; }
+}
+@media (max-width: 760px) {
+  .table td:first-child { position: sticky; left: 0; background: var(--surface); z-index: 1; }
+  .user-link { max-width: 155px; }
+}
+</style>

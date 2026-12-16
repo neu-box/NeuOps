@@ -43,7 +43,7 @@ function isActive(name) {
 </script>
 
 <template>
-  <div class="shell" :class="{ 'discussion-shell': isActive('discussions') }">
+  <div class="shell" :class="{ 'compact-shell': isActive('discussions') || isActive('sub2api') || isActive('admin-sub2api') }">
     <aside class="sidebar" :class="{ expanded: mobileMenu }">
       <button class="mobile-nav btn btn-ghost" :aria-expanded="mobileMenu"
               @click="mobileMenu = !mobileMenu">
@@ -111,15 +111,15 @@ function isActive(name) {
 <style scoped>
 .sidebar { overflow-y: auto; }
 .mobile-nav { display: none; }
-:global(.discussion-shell ~ .toast-stack) { top: auto; bottom: 18px; max-width: calc(100% - 36px); pointer-events: none; }
+:global(.compact-shell ~ .toast-stack) { top: auto; bottom: 18px; max-width: calc(100% - 36px); pointer-events: none; }
 @media (max-width: 760px) {
-  .discussion-shell { display: block; }
-  .discussion-shell .sidebar { position: static; width: 100%; padding: 6px 12px; border: 0; border-bottom: 1px solid var(--border); }
-  .discussion-shell .mobile-nav { display: flex; padding: 7px 4px; }
+  .compact-shell { display: block; }
+  .compact-shell .sidebar { position: static; width: 100%; padding: 6px 12px; border: 0; border-bottom: 1px solid var(--border); }
+  .compact-shell .mobile-nav { display: flex; padding: 7px 4px; }
   .mobile-nav span:first-child { color: var(--accent); font-weight: 700; font-size: 15px; }
-  .discussion-shell .brand, .discussion-shell .sidebar:not(.expanded) nav,
-  .discussion-shell .sidebar:not(.expanded) .sidebar-footer { display: none; }
-  .discussion-shell .sidebar-footer { margin-top: 8px; }
-  .discussion-shell .main { margin: 0; width: 100%; padding: 18px 14px 36px; }
+  .compact-shell .brand, .compact-shell .sidebar:not(.expanded) nav,
+  .compact-shell .sidebar:not(.expanded) .sidebar-footer { display: none; }
+  .compact-shell .sidebar-footer { margin-top: 8px; }
+  .compact-shell .main { margin: 0; width: 100%; padding: 18px 14px 36px; }
 }
 </style>

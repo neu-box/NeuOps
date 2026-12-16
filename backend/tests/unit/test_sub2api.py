@@ -28,6 +28,32 @@ def test_default_admin_base_url_and_env_override(monkeypatch):
     assert config.timeout == 4
 
 
+def test_usage_contract_separates_personal_and_admin_routes(monkeypatch):
+    client = Sub2APIClient(Sub2APIConfig())
+    calls = []
+
+    def request(method, path, *, token, params):
+        calls.append((method, path, token, params))
+        return {"items": [], "total": 0} if path.endswith("usage") else {"total_tokens": 4}
+
+    monkeypatch.setattr(client, "_request", request)
+    dates = {"start_date": "2026-12-10", "end_date": "2026-12-16",
+             "timezone": "Asia/Shanghai"}
+    client.usage_stats("personal", dates=dates)
+    client.usage_stats("admin", dates=dates, pool=True)
+    client.user_usage("personal", dates=dates, page=3, page_size=20)
+    client.usage_stats("admin", dates=dates, admin_user_id=55)
+    client.admin_usage("admin", 55, dates=dates, page=2, page_size=20)
+    assert calls == [
+        ("GET", "usage/stats", "personal", dates),
+        ("GET", "admin/usage/stats", "admin", dates),
+        ("GET", "usage", "personal", {**dates, "page": 3, "page_size": 20}),
+        ("GET", "admin/usage/stats", "admin", {**dates, "user_id": 55}),
+        ("GET", "admin/usage", "admin", {**dates, "user_id": 55,
+                                         "page": 2, "page_size": 20, "exact_total": "true"}),
+    ]
+
+
 def test_login_unwraps_envelope_and_sends_bearer_on_admin_call(monkeypatch):
     calls = []
 

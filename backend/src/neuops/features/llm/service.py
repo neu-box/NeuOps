@@ -22,6 +22,7 @@ import secrets
 import math
 import threading
 import time
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -39,6 +40,10 @@ from neuops.features.llm.store import (
     admin_api_url,
     normalize_service_root_url,
     public_model_api_url,
+)
+from neuops.features.llm.usage import (
+    PAGE_SIZE, USAGE_ZONE, usage_dates, usage_page, usage_page_dates,
+    usage_totals, validate_usage_user_id,
 )
 
 _USER_LOCKS: dict[str, threading.Lock] = {}
@@ -330,6 +335,21 @@ class Sub2APIService:
             })
         return links
 
+    def admin_usage_summary(self, user_id: int) -> dict:
+        validate_usage_user_id(user_id)
+        return self._usage_summary(self.admin_token(), admin_user_id=user_id)
+
+    def admin_usage(self, user_id: int, *, days: int, page: int) -> dict:
+        validate_usage_user_id(user_id)
+        dates = usage_page_dates(days, page)
+        token = self.admin_token()
+        try:
+            data = self.client.admin_usage(
+                token, user_id, dates=dates, page=page, page_size=PAGE_SIZE)
+            return usage_page(data, user_id, page)
+        except Sub2APIError as exc:
+            raise Sub2APIError("用户调用记录暂不可用，请稍后重试") from exc
+
     def admin_update_user(self, user_id: int,
                           payload: dict[str, Any]) -> dict[str, Any]:
         allowed: dict[str, Any] = {}
@@ -531,6 +551,51 @@ class Sub2APIService:
             "total": data.get("total", 0),
             "mapping": self._safe_link(link),
         }
+
+    def personal_usage_summary(self, local_user: dict[str, Any]) -> dict:
+        link = self.ensure_user_link(local_user)
+        return self._usage_summary(self._user_token(local_user, link))
+
+    def _usage_summary(self, token: str, *, admin_user_id: int | None = None) -> dict:
+        today = datetime.now(USAGE_ZONE).date()
+        periods = []
+        admin = token if admin_user_id is not None else None
+        for days in (1, 7):
+            dates = usage_dates(days, today)
+            period = {"days": days, **dates, "personal": None, "pool": None}
+            periods.append(period)
+            try:
+                data = self.client.usage_stats(token, dates=dates, admin_user_id=admin_user_id)
+                period["personal"] = usage_totals(data)
+            except Sub2APIError:
+                continue
+
+            # The denominator is always site-wide, even in the admin drawer.
+            # Losing the admin connection must not hide personal statistics.
+            if admin is None:
+                try:
+                    admin = self.admin_token()
+                except (Sub2APIError, Sub2APIStoreError, PermissionError):
+                    admin = ""
+            if not admin:
+                continue
+            try:
+                period["pool"] = usage_totals(
+                    self.client.usage_stats(admin, dates=dates, pool=True))
+            except Sub2APIError:
+                pass
+        return {"periods": periods}
+
+    def personal_usage(self, local_user: dict[str, Any], *, days: int, page: int) -> dict:
+        dates = usage_page_dates(days, page)
+        link = self.ensure_user_link(local_user)
+        token = self._user_token(local_user, link)
+        try:
+            data = self.client.user_usage(token, dates=dates, page=page, page_size=PAGE_SIZE)
+            return usage_page(data, int(link["upstream_user_id"]), page)
+        except Sub2APIError as exc:
+            # An upstream 401 must not invalidate the user's NeuOps session.
+            raise Sub2APIError("个人调用记录暂不可用，请稍后重试") from exc
 
     def personal_create_key(
         self, local_user: dict[str, Any], payload: dict[str, Any],

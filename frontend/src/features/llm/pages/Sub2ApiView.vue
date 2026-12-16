@@ -9,6 +9,8 @@ import { computed, onMounted, ref } from 'vue'
 import Icon from '../../../shared/ui/Icon.vue'
 import Modal from '../../../shared/ui/Modal.vue'
 import KeyUsageModal from '../components/KeyUsageModal.vue'
+import UsageHistory from '../components/UsageHistory.vue'
+import UsageSummary from '../components/UsageSummary.vue'
 import { getAccount, getKeys, createKey as postKey, deleteKey } from '../api'
 import { auth, toast } from '../../../shared/store'
 import { formatTime } from '../../../shared/format'
@@ -19,6 +21,9 @@ const groups = ref([])
 const keys = ref([])
 const loading = ref(false)
 const conflict = ref(null)
+const section = ref('keys')
+const revision = ref(0)
+const keyNames = computed(() => new Map(keys.value.map(key => [key.id, key.name])))
 
 const createOpen = ref(false)
 const createBusy = ref(false)
@@ -36,6 +41,10 @@ function openUsage(key) {
 const enabled = computed(() => !!auth.user?.sub2api_enabled)
 const groupName = (id) => groups.value.find(g => g.id === id)?.name || (id == null ? '默认分组' : `#${id}`)
 
+function onDenied() {
+  if (auth.user) auth.user.sub2api_enabled = false
+}
+
 async function load() {
   if (!enabled.value) return
   loading.value = true
@@ -45,6 +54,7 @@ async function load() {
     account.value = acc.account
     mapping.value = acc.mapping
     groups.value = acc.groups || []
+    revision.value++
     const data = await getKeys()
     keys.value = data.keys || []
   } catch (e) {
@@ -79,6 +89,7 @@ async function createKey() {
     createOpen.value = false
     createdKey.value = data.key
     resultOpen.value = true
+    section.value = 'keys'
     await load()
   } catch (e) {
     if (e.status === 403) auth.user.sub2api_enabled = false
@@ -120,7 +131,7 @@ onMounted(() => { if (enabled.value) load() })
     <div class="page-head">
       <div>
         <h1 class="page-title">共享LLM账号池</h1>
-        <div class="page-desc">个人 sub2api 账户、额度与 API Key（仅管理自己的账户）</div>
+        <div v-if="enabled && account" class="page-desc">全池统计范围：当前 Sub2API 实例的所有用户</div>
       </div>
       <div class="page-actions">
         <button v-if="enabled" class="btn btn-ghost" :disabled="loading" @click="load">
@@ -149,7 +160,15 @@ onMounted(() => { if (enabled.value) load() })
     </div>
 
     <template v-else>
-      <div class="stat-grid account-stats" v-if="account">
+      <UsageSummary v-if="account" :revision="revision" @denied="onDenied" />
+      <div class="tabs pool-tabs" role="group" aria-label="账户视图">
+        <button v-for="(name, id) in { keys: '密钥管理', history: '调用记录', account: '账户信息' }"
+                :key="id" class="tab" :aria-pressed="section === id" :class="{ active: section === id }"
+                @click="section = id">{{ name }}</button>
+      </div>
+      <UsageHistory v-if="section === 'history' && account" :key-names="keyNames"
+                    :revision="revision" @denied="onDenied" />
+      <div class="stat-grid account-stats" v-if="section === 'account' && account">
         <div class="stat">
           <div class="stat-label">上游账户</div>
           <div class="stat-value mono account-email" :title="account.email">{{ account.email || '—' }}</div>
@@ -175,7 +194,7 @@ onMounted(() => { if (enabled.value) load() })
         </div>
       </div>
 
-      <div v-if="account" class="card mt-16">
+      <div v-if="section === 'account' && account" class="card mt-16">
         <div class="card-head">
           <Icon name="server" :size="14" />
           <span class="card-title">账户信息</span>
@@ -217,7 +236,7 @@ onMounted(() => { if (enabled.value) load() })
         </div>
       </div>
 
-      <div class="card mt-16">
+      <div v-if="section === 'keys'" class="card keys">
         <div class="card-head">
           <Icon name="key" :size="14" />
           <span class="card-title">我的 API Key</span>
@@ -239,26 +258,27 @@ onMounted(() => { if (enabled.value) load() })
               </thead>
               <tbody>
                 <tr v-if="!keys.length">
-                  <td colspan="7" class="queue-empty">暂无密钥，点击右上角「新建密钥」。</td>
+                  <td colspan="7" class="queue-empty">{{ loading ? '正在读取密钥…' : '暂无密钥' }}</td>
                 </tr>
                 <tr v-for="k in keys" :key="k.id">
-                  <td class="cell-main">{{ k.name }}</td>
-                  <td class="mono small">
-                    <span>••••••••••••••••</span>
+                  <td data-label="名称" class="cell-main">{{ k.name }}</td>
+                  <td data-label="Key" class="mono small">
+                    <span>••••••••</span>
                     <button class="btn btn-ghost btn-sm" @click="copyApiKey(k)">复制</button>
                   </td>
-                  <td class="text-3">{{ groupName(k.group_id) }}</td>
-                  <td>
+                  <td data-label="分组" class="text-2">{{ groupName(k.group_id) }}</td>
+                  <td data-label="状态">
                     <span class="badge" :class="k.status === 'active' ? 'completed' : 'offline'">
-                      <span class="dot" />{{ k.status }}
+                      <span class="dot" />{{ k.status === 'active' ? '正常' : k.status }}
                     </span>
                   </td>
-                  <td class="mono small">
-                    ${{ Number(k.quota || 0).toFixed(2) }}
-                    <span class="text-3">/ 已用 ${{ Number(k.quota_used || 0).toFixed(2) }}</span>
+                  <td data-label="额度" class="mono small">
+                    <span v-if="k.quota > 0">${{ Number(k.quota).toFixed(2) }}</span>
+                    <span v-else>{{ k.quota === 0 ? '不限' : '—' }}</span>
+                    <span class="text-2"> / 已用 ${{ Number(k.quota_used || 0).toFixed(2) }}</span>
                   </td>
-                  <td class="text-3 small mono">{{ formatTime(k.created_at) }}</td>
-                  <td>
+                  <td data-label="创建时间" class="text-2 small mono">{{ formatTime(k.created_at) }}</td>
+                  <td data-label="操作">
                     <div class="row" style="justify-content:flex-end">
                       <button class="btn btn-sm" @click="openUsage(k)">使用</button>
                       <button class="btn btn-danger btn-sm" @click="revokeKey(k)">撤销</button>
@@ -310,13 +330,43 @@ onMounted(() => { if (enabled.value) load() })
 </template>
 
 <style scoped>
+.page-head { flex-wrap: wrap; }
+.pool-tabs { margin-bottom: 12px; flex-wrap: wrap; }
+.pool-tabs .tab { padding-inline: 12px; }
+.keys { container-type: inline-size; }
+.keys .table td { overflow-wrap: anywhere; }
+.keys .table td:nth-child(2), .keys .table td:nth-child(6) { white-space: nowrap; }
+.keys .table th { letter-spacing: 0; }
+.keys .table td:is(:first-child, :nth-child(3)) { min-width: 80px; }
+@container (max-width: 820px) {
+  .keys .table thead { display: none; }
+  .keys .table tr { display: block; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+  .keys .table tr:last-child { border-bottom: none; }
+  .keys .table td[data-label] {
+    display: block;
+    padding: 4px 0 4px 76px;
+    text-align: right;
+    border-bottom: none;
+    position: relative;
+    white-space: normal;
+  }
+  .keys .table td[data-label]::before {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    content: attr(data-label);
+    color: var(--text-2);
+    font: 13px var(--sans);
+  }
+}
 .account-stats {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
 }
 .stat-grid > .stat { min-width: 0; }
 .stat .account-email { font-size: 16px; overflow-wrap: anywhere; }
 .stat .account-balance {
-  font-size: clamp(16px, 1.8vw, 20px);
+  font-size: 18px;
   line-height: 1.35;
   overflow-wrap: anywhere;
 }

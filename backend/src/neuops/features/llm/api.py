@@ -114,6 +114,39 @@ def personal_keys():
         return _respond_error(exc)
 
 
+@integrations_bp.get("/sub2api/usage/summary")
+@require_sub2api_access
+def personal_usage_summary():
+    if request.args:
+        return {"error": "用量概览不接受查询参数"}, 400
+    try:
+        data = _service().personal_usage_summary(get_current_user())
+        return data, 200, {"Cache-Control": "no-store"}
+    except Exception as exc:
+        return _respond_error(exc)
+
+
+def _usage_paging() -> dict[str, int]:
+    if set(request.args) - {"days", "page"}:
+        raise ValueError("仅支持 days 和 page 参数")
+    try:
+        days = int(request.args.get("days", "7"))
+        page = int(request.args.get("page", "1"))
+    except ValueError as exc:
+        raise ValueError("查询天数和页码必须是整数") from exc
+    return {"days": days, "page": page}
+
+
+@integrations_bp.get("/sub2api/usage")
+@require_sub2api_access
+def personal_usage():
+    try:
+        data = _service().personal_usage(get_current_user(), **_usage_paging())
+        return data, 200, {"Cache-Control": "no-store"}
+    except Exception as exc:
+        return _respond_error(exc)
+
+
 @integrations_bp.post("/sub2api/keys")
 @require_sub2api_access
 def personal_create_key():
@@ -280,6 +313,28 @@ def admin_users():
             page_size=request.args.get("page_size", 20, type=int),
             search=(request.args.get("search") or "").strip(),
         ), 200
+    except Exception as exc:
+        return _respond_error(exc)
+
+
+@integrations_bp.get("/sub2api/admin/users/<int:user_id>/usage/summary")
+@require_admin
+def admin_usage_summary(user_id: int):
+    if request.args:
+        return {"error": "用量概览不接受查询参数"}, 400
+    try:
+        data = _service().admin_usage_summary(user_id)
+        return data, 200, {"Cache-Control": "no-store"}
+    except Exception as exc:
+        return _respond_error(exc)
+
+
+@integrations_bp.get("/sub2api/admin/users/<int:user_id>/usage")
+@require_admin
+def admin_usage(user_id: int):
+    try:
+        data = _service().admin_usage(user_id, **_usage_paging())
+        return data, 200, {"Cache-Control": "no-store"}
     except Exception as exc:
         return _respond_error(exc)
 

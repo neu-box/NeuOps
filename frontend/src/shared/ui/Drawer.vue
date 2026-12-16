@@ -5,6 +5,7 @@ const props = defineProps({
   modelValue: Boolean,
   title: { type: String, default: '' },
   busy: Boolean,
+  wide: Boolean,
 })
 const emit = defineEmits(['update:modelValue'])
 const panel = ref(null)
@@ -66,7 +67,7 @@ onBeforeUnmount(unlock)
 <template>
   <Teleport to="body">
     <div v-if="modelValue" class="drawer-overlay">
-      <section ref="panel" class="drawer-panel" role="dialog" aria-modal="true"
+      <section ref="panel" class="drawer-panel" :class="{ wide }" role="dialog" aria-modal="true"
                :aria-label="title" tabindex="-1">
         <header class="drawer-head">
           <div>
@@ -85,6 +86,7 @@ onBeforeUnmount(unlock)
 <style scoped>
 .drawer-overlay { position: fixed; inset: 0; z-index: 200; display: flex; justify-content: flex-end; background: rgba(0, 0, 0, .32); }
 .drawer-panel { display: flex; flex-direction: column; width: min(680px, 100%); height: 100vh; height: 100dvh; min-width: 0; background: var(--surface); border-left: 1px solid var(--border); box-shadow: var(--shadow-lg); outline: none; animation: drawer-in .16s ease-out; }
+.drawer-panel.wide { width: min(1080px, 100%); }
 .drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 22px; border-bottom: 1px solid var(--border); }
 .drawer-head > div { min-width: 0; }
 .drawer-title { margin: 0; font-size: 17px; }

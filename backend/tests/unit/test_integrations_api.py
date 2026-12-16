@@ -35,6 +35,14 @@ class FakeService:
         self.calls.append(("keys", user["id"]))
         return {"keys": [], "total": 0, "mapping": {"state": "active"}}
 
+    def personal_usage_summary(self, user):
+        self.calls.append(("summary", user["id"]))
+        return {"periods": []}
+
+    def personal_usage(self, user, *, days, page):
+        self.calls.append(("usage", user["id"], days, page))
+        return {"items": [], "total": 0, "page": page, "page_size": 20}
+
     def personal_create_key(self, user, payload):
         self.calls.append(("create", user["id"]))
         return {"key": {"id": 7, "name": payload["name"],
@@ -60,6 +68,14 @@ class FakeService:
     def admin_list_users(self, **kwargs):
         return {"items": [{"id": 9, "email": "mapped@example.invalid",
                            "mapping": {"state": "active"}}], "total": 1}
+
+    def admin_usage_summary(self, user_id):
+        self.calls.append(("admin_summary", user_id))
+        return {"periods": []}
+
+    def admin_usage(self, user_id, *, days, page):
+        self.calls.append(("admin_usage", user_id, days, page))
+        return {"items": [], "total": 0, "page": page, "page_size": 20}
 
     def admin_update_user(self, user_id, payload):
         self.calls.append(("update", user_id, payload))
@@ -126,6 +142,8 @@ def test_sub2api_defaults_denied_without_creating_upstream(env):
 
     for method, path in (
         ("get", "/api/integrations/sub2api/account"),
+        ("get", "/api/integrations/sub2api/usage"),
+        ("get", "/api/integrations/sub2api/usage/summary"),
         ("get", "/api/integrations/sub2api/keys"),
         ("post", "/api/integrations/sub2api/keys"),
     ):
@@ -140,6 +158,28 @@ def test_sub2api_personal_routes_require_login(env):
         "/api/integrations/sub2api/account").status_code == 401
     assert env["client"].get(
         "/api/integrations/sub2api/keys").status_code == 401
+
+
+def test_personal_usage_is_scoped_to_current_session(env):
+    client, db, fake = env["client"], env["db"], env["fake"]
+    path = "/api/integrations/sub2api/usage"
+    assert client.get(path).status_code == 401
+    assert client.get(path + "/summary").status_code == 401
+    uid = _login(client, "alice")["id"]
+    db.set_user_sub2api_enabled(uid, True)
+    for query in ("?user_id=2", "?page=xx", "?days=week", "?account_id=9"):
+        assert client.get(path + query).status_code == 400
+    assert client.get(path + "/summary?user_id=2").status_code == 400
+    assert not fake.calls
+    for suffix in ("/summary", "?days=30&page=2"):
+        response = client.get(path + suffix)
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+    assert fake.calls == [("summary", uid), ("usage", uid, 30, 2)]
+    db.set_user_sub2api_enabled(uid, False)
+    assert client.get(path + "/summary").status_code == 403
+    assert client.get(path).status_code == 403
+    assert len(fake.calls) == 2
 
 
 def test_admin_can_grant_and_revoke_access_without_deleting_mapping(env):
@@ -186,6 +226,8 @@ def test_admin_routes_require_admin_even_with_access_flag(env):
     for path in (
         "/api/integrations/sub2api/admin/connection",
         "/api/integrations/sub2api/admin/users",
+        "/api/integrations/sub2api/admin/users/9/usage",
+        "/api/integrations/sub2api/admin/users/9/usage/summary",
         "/api/integrations/sub2api/admin/groups",
         "/api/integrations/sub2api/admin/links",
     ):
@@ -193,6 +235,22 @@ def test_admin_routes_require_admin_even_with_access_flag(env):
     assert client.post("/api/integrations/sub2api/admin/connect",
                        json={"email": "x", "password": "y"}
                        ).status_code == 403
+
+
+def test_admin_usage_uses_path_user_without_personal_grant(env):
+    client, fake = env["client"], env["fake"]
+    path = "/api/integrations/sub2api/admin/users/52/usage"
+    for suffix in ("", "/summary"):
+        assert client.get(path + suffix).status_code == 401
+    assert not _login(client, "admin")["sub2api_enabled"]
+    for suffix in ("?user_id=3", "/summary?user_id=3", "?days=abc", "?page=bad"):
+        assert client.get(path + suffix).status_code == 400
+    assert not fake.calls
+    for suffix in ("/summary", "?days=30&page=3"):
+        response = client.get(path + suffix)
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+    assert fake.calls == [("admin_summary", 52), ("admin_usage", 52, 30, 3)]
 
 
 def test_admin_connection_and_user_updates_are_sanitized(env):

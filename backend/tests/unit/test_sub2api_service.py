@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
 
 import pytest
 
@@ -25,6 +26,7 @@ from neuops.features.llm.service import (
     Sub2APIService,
 )
 from neuops.features.llm.store import Sub2APIStore
+from neuops.features.llm.usage import usage_dates
 
 
 class FakeClient:
@@ -273,6 +275,122 @@ def test_personal_keys_use_own_dedicated_token_and_no_service_token(env):
     assert fake.created[0]["password"] not in str(account)
     assert "admin-token" not in str(keys)
     assert "admin-token" not in str(account)
+
+
+def test_usage_ranges_and_aggregate_whitelist(env):
+    assert usage_dates(7, date(2027, 1, 1)) == {
+        "start_date": "2026-12-26", "end_date": "2027-01-01",
+        "timezone": "Asia/Shanghai",
+    }
+    calls = []
+
+    def stats(token, *, dates, pool=False, admin_user_id=None):
+        assert admin_user_id is None
+        assert token == ("admin-token" if pool else "user-token")
+        calls.append((pool, dates))
+        return {"total_tokens": 400 if pool else 20, "total_actual_cost": 0,
+                "total_requests": 5, "total_account_cost": 60,
+                "endpoints": [{"token": "not-public"}]}
+
+    env["fake"].usage_stats = stats
+    periods = env["service"].personal_usage_summary(env["alice"])["periods"]
+    assert [p["days"] for p in periods] == [1, 7]
+    for p in periods:
+        dates = {k: p[k] for k in ("start_date", "end_date", "timezone")}
+        assert (False, dates) in calls and (True, dates) in calls
+        assert date.fromisoformat(p["end_date"]) - date.fromisoformat(p["start_date"]) == timedelta(days=p["days"] - 1)
+        assert p["personal"] == {"total_requests": 5, "total_tokens": 20, "total_actual_cost": 0}
+        assert p["pool"] == {**p["personal"], "total_tokens": 400}
+
+
+def test_personal_usage_works_without_admin_or_one_period(env):
+    service, fake, alice = env["service"], env["fake"], env["alice"]
+    service.ensure_user_link(alice)
+    service.disconnect_admin()
+
+    def stats(token, *, dates, pool=False, admin_user_id=None):
+        assert admin_user_id is None
+        assert not pool
+        if dates["start_date"] == dates["end_date"]:
+            raise Sub2APIError("unavailable")
+        return {"total_tokens": 0, "total_cost": 13}
+
+    fake.usage_stats = stats
+    today, week = service.personal_usage_summary(alice)["periods"]
+    assert today["personal"] is None
+    assert week["personal"]["total_tokens"] == 0
+    assert week["personal"]["total_actual_cost"] is None
+    assert week["pool"] is None
+
+
+def test_usage_history_is_personal_and_never_forwards_raw_records(env):
+    service, fake, alice = env["service"], env["fake"], env["alice"]
+    row = {"id": 17, "user_id": 101, "model": "test-model", "actual_cost": 0.01,
+           "api_key": {"key": "secret"}, "ip_address": "secret", "prompt": "secret",
+           "duration_ms": 1500, "input_tokens": 23, "output_tokens": 11,
+           "cache_read_tokens": {"key": "secret"}}
+
+    def history(token, *, dates, page, page_size):
+        assert token == "user-token"
+        assert dates == usage_dates(30)
+        assert (page, page_size) == (2, 20)
+        return {"items": [row], "total": 21, "internal": "secret"}
+
+    fake.user_usage = history
+    for days, page in [(0, 1), (2, 1), (7, 0), (7, 100_001)]:
+        with pytest.raises(ValueError):
+            service.personal_usage(alice, days=days, page=page)
+    assert not fake.created
+    data = service.personal_usage(alice, days=30, page=2)
+    assert data["items"][0]["model"] == "test-model"
+    assert data["items"][0]["actual_cost"] == 0.01
+    assert data["total"] == 21
+    assert "secret" not in str(data)
+    row["user_id"] = 102
+    with pytest.raises(Sub2APIError, match="暂不可用"):
+        service.personal_usage(alice, days=30, page=2)
+
+
+def test_admin_usage_is_read_only_scoped_and_sanitized(env):
+    service, fake = env["service"], env["fake"]
+    calls = []
+
+    def stats(token, *, dates, pool=False, admin_user_id=None):
+        assert token == "admin-token"
+        assert admin_user_id == (None if pool else 47)
+        calls.append((pool, dates))
+        return {"total_requests": 100 if pool else 23, "endpoints": ["secret"]}
+
+    row = {"id": 44, "user_id": 47, "api_key_id": 11,
+           "api_key": {"name": "laptop", "key": "secret"},
+           "user": {"email": "secret"}, "account": {"name": "secret"},
+           "ip_address": "secret", "response": "secret", "prompt": "secret"}
+
+    def history(token, user_id, *, dates, page, page_size):
+        assert token == "admin-token" and user_id == 47
+        assert dates == usage_dates(1)
+        assert (page, page_size) == (3, 20)
+        return {"items": [row], "total": 41, "extra": "secret"}
+
+    fake.usage_stats, fake.admin_usage = stats, history
+    for invalid in (0, -1, 2**63, None):
+        with pytest.raises(ValueError):
+            service.admin_usage_summary(invalid)
+        with pytest.raises(ValueError):
+            service.admin_usage(invalid, days=1, page=3)
+    assert not calls
+    periods = service.admin_usage_summary(47)["periods"]
+    assert len(periods) == 2 and len(calls) == 4
+    for period in periods:
+        assert period["personal"]["total_requests"] == 23
+        assert period["pool"]["total_requests"] == 100
+    data = service.admin_usage(47, days=1, page=3)
+    assert data["items"][0]["key_name"] == "laptop"
+    assert "secret" not in str((periods, data))
+    row["user_id"] = 48
+    with pytest.raises(Sub2APIError, match="暂不可用"):
+        service.admin_usage(47, days=1, page=3)
+    assert not fake.login_calls and not fake.created
 
 
 def test_admin_list_users_includes_mapping_but_not_password(env):

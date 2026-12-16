@@ -3,6 +3,13 @@ import { api } from '../../shared/api/http'
 
 export const getService = () => api.get('/integrations/sub2api/service')
 export const getAccount = () => api.get('/integrations/sub2api/account')
+const usagePath = userId => userId == null
+  ? '/integrations/sub2api/usage'
+  : `/integrations/sub2api/admin/users/${encodeURIComponent(userId)}/usage`
+export const getUsageSummary = (signal, adminUserId) => api.get(
+  usagePath(adminUserId) + '/summary', { signal })
+export const getUsage = (days, page, signal, adminUserId) => api.get(
+  usagePath(adminUserId) + '?' + new URLSearchParams({ days, page }), { signal })
 export const getKeys = () => api.get('/integrations/sub2api/keys')
 export const createKey = body => api.post('/integrations/sub2api/keys', body)
 export const deleteKey = keyId => api.delete(

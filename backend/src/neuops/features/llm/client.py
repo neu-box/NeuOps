@@ -227,7 +227,33 @@ class Sub2APIClient:
             params={"page": page, "page_size": page_size},
         )
 
+    def admin_usage(self, token: str, user_id: int, *, dates: dict[str, str],
+                    page: int, page_size: int) -> dict[str, Any]:
+        return self._paginated(
+            "GET", "admin/usage", token,
+            params={**dates, "user_id": user_id, "page": page,
+                    "page_size": page_size, "exact_total": "true"},
+        )
+
+    def usage_stats(self, token: str, *, dates: dict[str, str],
+                    pool: bool = False, admin_user_id: int | None = None) -> dict[str, Any]:
+        path = "admin/usage/stats" if pool or admin_user_id is not None else "usage/stats"
+        params = dict(dates)
+        if admin_user_id is not None:
+            params["user_id"] = admin_user_id
+        data = self._request("GET", path, token=token, params=params)
+        if not isinstance(data, dict):
+            raise Sub2APIError("sub2api 用量统计响应格式不兼容")
+        return data
+
     # ── Personal user API (dedicated upstream account token) ────
+
+    def user_usage(self, token: str, *, dates: dict[str, str],
+                   page: int, page_size: int) -> dict[str, Any]:
+        return self._paginated(
+            "GET", "usage", token,
+            params={**dates, "page": page, "page_size": page_size},
+        )
 
     def user_groups(self, token: str) -> list[dict[str, Any]]:
         data = self._request("GET", "groups/available", token=token)

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { shareText, usageCost, usageShare, usageTime } from '../src/features/llm/usage.js'
 import {
   formatTime, formatTimeShort,
   deviceMemoryLabel, deviceUtilizationLabel, deviceTelemetryState,
@@ -20,6 +21,18 @@ for (const input of [null, undefined, '', '  ', NaN, Infinity, 'bad date', {}, t
 }
 assert.equal(formatTime(0), '1970-01-01 00:00:00')
 console.log('Date formatting: timestamp/ISO/timezone/invalid-input checks passed')
+
+assert.equal(usageTime('2026-12-15T16:00:00Z'), '2026-12-16 00:00:00')
+assert.equal(usageTime(null), '—')
+assert.equal(usageCost(0), '$0.00')
+assert.equal(usageCost(0.00012), '$0.00012')
+assert.equal(usageCost(null), '—')
+assert.equal(shareText(usageShare(1, 8)), '12.5%')
+assert.equal(shareText(usageShare(0, 8)), '0%')
+assert.equal(shareText(usageShare(1, 100000)), '<0.01%')
+for (const [mine, pool] of [[0, 0], [null, 30], [1, undefined], [9, 8]]) {
+  assert.equal(shareText(usageShare(mine, pool)), '—')
+}
 
 // ── 设备遥测展示：null 必须是"未知"，不能显示 0 ─────────────
 assert.equal(deviceMemoryLabel({}), '显存未知')
