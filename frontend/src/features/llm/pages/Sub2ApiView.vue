@@ -11,6 +11,7 @@ import Modal from '../../../shared/ui/Modal.vue'
 import KeyUsageModal from '../components/KeyUsageModal.vue'
 import UsageHistory from '../components/UsageHistory.vue'
 import UsageSummary from '../components/UsageSummary.vue'
+import WeeklyQuota from '../components/WeeklyQuota.vue'
 import { getAccount, getKeys, createKey as postKey, deleteKey } from '../api'
 import { auth, toast } from '../../../shared/store'
 import { formatTime } from '../../../shared/format'
@@ -160,6 +161,7 @@ onMounted(() => { if (enabled.value) load() })
     </div>
 
     <template v-else>
+      <WeeklyQuota v-if="account" :groups="groups" :revision="revision" @denied="onDenied" />
       <UsageSummary v-if="account" :revision="revision" @denied="onDenied" />
       <div class="tabs pool-tabs" role="group" aria-label="账户视图">
         <button v-for="(name, id) in { keys: '密钥管理', history: '调用记录', account: '账户信息' }"

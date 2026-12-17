@@ -43,7 +43,7 @@ from neuops.features.llm.store import (
 )
 from neuops.features.llm.usage import (
     PAGE_SIZE, USAGE_ZONE, usage_dates, usage_page, usage_page_dates,
-    usage_totals, validate_usage_user_id,
+    usage_totals, validate_usage_user_id, weekly_quota,
 )
 
 _USER_LOCKS: dict[str, threading.Lock] = {}
@@ -386,6 +386,9 @@ class Sub2APIService:
         data = self.client.admin_list_groups(self.admin_token())
         return [_public_group(item) for item in data.get("items", [])]
 
+    def admin_weekly_quota(self) -> dict:
+        return self._weekly_quota(self.admin_list_groups())
+
     def admin_delete_link(self, local_user_id: str) -> None:
         if not self.store.delete_link(local_user_id):
             raise LookupError("映射不存在")
@@ -555,6 +558,20 @@ class Sub2APIService:
     def personal_usage_summary(self, local_user: dict[str, Any]) -> dict:
         link = self.ensure_user_link(local_user)
         return self._usage_summary(self._user_token(local_user, link))
+
+    def personal_weekly_quota(self, local_user: dict[str, Any]) -> dict:
+        link = self.ensure_user_link(local_user)
+        # Derive the scope from the user's own session, never from a client filter.
+        groups = self.client.user_groups(self._user_token(local_user, link))
+        return self._weekly_quota(groups)
+
+    def _weekly_quota(self, groups: list[dict]) -> dict:
+        ids = {g["id"] for g in groups if type(g.get("id")) is int
+               and g.get("platform") == "openai" and g.get("status", "active") == "active"}
+        if not ids:
+            return {"windows": []}
+        accounts = self.client.admin_codex_accounts(self.admin_token())
+        return {"windows": weekly_quota(accounts, ids, datetime.now(USAGE_ZONE))}
 
     def _usage_summary(self, token: str, *, admin_user_id: int | None = None) -> dict:
         today = datetime.now(USAGE_ZONE).date()

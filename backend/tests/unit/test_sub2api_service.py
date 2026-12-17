@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -26,7 +26,7 @@ from neuops.features.llm.service import (
     Sub2APIService,
 )
 from neuops.features.llm.store import Sub2APIStore
-from neuops.features.llm.usage import usage_dates
+from neuops.features.llm.usage import USAGE_ZONE, usage_dates, weekly_quota
 
 
 class FakeClient:
@@ -275,6 +275,58 @@ def test_personal_keys_use_own_dedicated_token_and_no_service_token(env):
     assert fake.created[0]["password"] not in str(account)
     assert "admin-token" not in str(keys)
     assert "admin-token" not in str(account)
+
+
+def test_weekly_quota_filters_groups_and_never_forwards_account_info(env):
+    service, fake, alice = env["service"], env["fake"], env["alice"]
+    now = datetime.now(USAGE_ZONE).replace(microsecond=0)
+    updated = (now - timedelta(minutes=3)).isoformat()
+    reset = (now + timedelta(days=4)).isoformat()
+    account = {
+        "type": "oauth", "platform": "openai", "status": "active",
+        "group_ids": [2, 4], "id": 31, "name": "private", "credentials": {"key": "secret"},
+        "extra": {"codex_7d_used_percent": 71, "codex_7d_reset_at": reset,
+                  "codex_usage_updated_at": updated, "codex_5h_used_percent": 95},
+    }
+
+    def accounts(token):
+        assert token == "admin-token"
+        return [account, {**account, "group_ids": [4]}, {**account, "status": "disabled"},
+                {**account, "type": "apikey"}, {**account, "platform": "other"}]
+
+    fake.admin_codex_accounts = accounts
+    fake.admin_list_groups = lambda token: {"items": [
+        {"id": 2, "platform": "openai"}, {"id": 4, "platform": "openai"}]}
+    expected = {"group_ids": [2], "remaining_percent": 29, "reset_at": reset, "updated_at": updated}
+    assert service.personal_weekly_quota(alice) == {"windows": [expected]}
+    assert service.admin_weekly_quota() == {"windows": [
+        {**expected, "group_ids": [2, 4]}, {**expected, "group_ids": [4]},
+    ]}
+    fake.user_groups = lambda token: []
+    assert service.personal_weekly_quota(alice) == {"windows": []}
+
+
+@pytest.mark.parametrize("fields, remaining", [
+    ({"codex_7d_used_percent": 0}, 100),
+    ({"codex_7d_used_percent": 105}, 0),
+    ({"codex_7d_used_percent": 71.5}, 28.5),
+    ({"codex_7d_used_percent": None}, None),
+    ({"codex_7d_used_percent": float("nan")}, None),
+    ({"codex_7d_reset_at": "invalid"}, None),
+    ({"codex_7d_reset_at": "2026-12-13T21:34:09+08:00"}, None),
+    ({"codex_7d_reset_at": "2026-12-17T07:50:00Z"}, None),
+    ({"codex_7d_window_minutes": 300}, None),
+    ({"codex_7d_reset_at": None, "codex_7d_reset_after_seconds": 411095}, 29),
+])
+def test_weekly_quota_windows(fields, remaining):
+    now = datetime.fromisoformat("2026-12-17T15:50:00+08:00")
+    extra = {"codex_7d_used_percent": 71, "codex_7d_reset_at": "2026-12-22T09:57:28+08:00",
+             "codex_usage_updated_at": "2026-12-17T15:45:53+08:00", **fields}
+    account = {"platform": "openai", "type": "oauth", "status": "active",
+               "group_ids": [4], "extra": extra}
+    window, = weekly_quota([account], {4}, now)
+    assert window["remaining_percent"] == remaining
+    assert window["reset_at"] == (None if remaining is None else "2026-12-22T09:57:28+08:00")
 
 
 def test_usage_ranges_and_aggregate_whitelist(env):

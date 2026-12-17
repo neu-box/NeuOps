@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -40,6 +41,52 @@ def _number(value):
     if type(value) in (int, float) and value >= 0 and math.isfinite(value):
         return value
     return None
+
+
+def _timestamp(value) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else None
+
+
+def weekly_quota(accounts: Iterable[dict], group_ids: set[int], now: datetime) -> list[dict]:
+    """A Codex window belongs to one account, even when shared across groups."""
+    windows = []
+    for account in accounts:
+        if not isinstance(account, dict) or (
+            account.get("platform"), account.get("type"), account.get("status")
+        ) != ("openai", "oauth", "active"):
+            continue
+        ids = account.get("group_ids")
+        if not isinstance(ids, list):
+            continue
+        visible = sorted(group_ids.intersection(i for i in ids if type(i) is int))
+        if not visible:
+            continue
+
+        extra = account.get("extra")
+        extra = extra if isinstance(extra, dict) else {}
+        used = _number(extra.get("codex_7d_used_percent"))
+        updated = _timestamp(extra.get("codex_usage_updated_at"))
+        reset = _timestamp(extra.get("codex_7d_reset_at"))
+        after = _number(extra.get("codex_7d_reset_after_seconds"))
+        if not reset and updated and updated <= now and after is not None and after <= 7 * 86400:
+            reset = updated + timedelta(seconds=after)
+        # A stale percentage is neither zero nor a newly replenished quota.
+        current = (used is not None and reset is not None and now < reset <= now + timedelta(days=7)
+                   and extra.get("codex_7d_window_minutes", 10080) == 10080
+                   and (not updated or timedelta(0) < reset - updated <= timedelta(days=7, minutes=1)))
+        windows.append({
+            "group_ids": visible,
+            "remaining_percent": max(0, 100 - used) if current else None,
+            "reset_at": reset.isoformat() if current else None,
+            "updated_at": updated.isoformat() if updated else None,
+        })
+    return windows
 
 
 def usage_totals(raw: dict) -> dict:

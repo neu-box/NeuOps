@@ -28,6 +28,20 @@ def test_default_admin_base_url_and_env_override(monkeypatch):
     assert config.timeout == 4
 
 
+def test_codex_quota_uses_paginated_light_snapshots_only(monkeypatch):
+    client = Sub2APIClient(Sub2APIConfig())
+
+    def request(method, path, *, token, params):
+        assert (method, path, token) == ("GET", "admin/accounts", "admin")
+        page = params["page"]
+        assert params == {"platform": "openai", "status": "active", "type": "oauth",
+                          "light": "true", "page": page, "page_size": 100}
+        return {"items": [{"id": page}], "page": page, "total": 2}
+
+    monkeypatch.setattr(client, "_request", request)
+    assert list(client.admin_codex_accounts("admin")) == [{"id": 1}, {"id": 2}]
+
+
 def test_usage_contract_separates_personal_and_admin_routes(monkeypatch):
     client = Sub2APIClient(Sub2APIConfig())
     calls = []

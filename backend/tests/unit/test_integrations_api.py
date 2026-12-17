@@ -39,6 +39,14 @@ class FakeService:
         self.calls.append(("summary", user["id"]))
         return {"periods": []}
 
+    def personal_weekly_quota(self, user):
+        self.calls.append(("weekly", user["id"]))
+        return {"windows": []}
+
+    def admin_weekly_quota(self):
+        self.calls.append(("admin_weekly",))
+        return {"windows": []}
+
     def personal_usage(self, user, *, days, page):
         self.calls.append(("usage", user["id"], days, page))
         return {"items": [], "total": 0, "page": page, "page_size": 20}
@@ -158,6 +166,27 @@ def test_sub2api_personal_routes_require_login(env):
         "/api/integrations/sub2api/account").status_code == 401
     assert env["client"].get(
         "/api/integrations/sub2api/keys").status_code == 401
+
+
+def test_weekly_quota_permission_and_no_client_group_override(env):
+    client, db, fake = env["client"], env["db"], env["fake"]
+    personal = "/api/integrations/sub2api/weekly-quota"
+    admin = "/api/integrations/sub2api/admin/weekly-quota"
+    assert client.get(personal).status_code == 401
+    assert client.get(admin).status_code == 401
+    uid = _login(client, "alice")["id"]
+    assert client.get(personal).status_code == 403
+    db.set_user_sub2api_enabled(uid, True)
+    assert client.get(personal + "?group_id=4").status_code == 400
+    assert client.get(admin).status_code == 403
+    assert not fake.calls
+    response = client.get(personal)
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+    db.set_user_sub2api_enabled(uid, False)
+    assert client.get(personal).status_code == 403
+    _login(client, "admin")
+    assert client.get(admin).status_code == 200
+    assert fake.calls == [("weekly", uid), ("admin_weekly",)]
 
 
 def test_personal_usage_is_scoped_to_current_session(env):

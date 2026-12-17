@@ -12,6 +12,7 @@ import Modal from '../../../shared/ui/Modal.vue'
 import Drawer from '../../../shared/ui/Drawer.vue'
 import UsageHistory from '../components/UsageHistory.vue'
 import UsageSummary from '../components/UsageSummary.vue'
+import WeeklyQuota from '../components/WeeklyQuota.vue'
 import {
   adminGetService, adminSaveService, adminGetConnection, adminConnect,
   adminDisconnect, adminListUsers, adminListGroups, adminListLinks,
@@ -33,6 +34,7 @@ const search = ref('')
 const loading = ref(false)
 const usageTarget = ref(null)
 const usageRevision = ref(0)
+const quotaRevision = ref(0)
 
 function openUsage(id, label) {
   if (!Number.isSafeInteger(id) || id <= 0) return
@@ -290,13 +292,14 @@ onMounted(async () => {
       <div class="page-actions">
         <RouterLink v-if="auth.user?.sub2api_enabled" class="btn btn-primary" to="/sub2api">共享LLM账号池</RouterLink>
         <RouterLink v-else class="btn btn-primary" to="/admin/users">为自己开启模型服务准入</RouterLink>
-        <button class="btn btn-ghost" :disabled="!connected || loading" @click="load">
+        <button class="btn btn-ghost" :disabled="!connected || loading" @click="quotaRevision++; load()">
           <Icon name="refresh" :size="14" :class="{ spin: loading }" /> 刷新
         </button>
         <button v-if="connected" class="btn btn-danger" @click="disconnect">断开连接</button>
       </div>
     </div>
 
+    <WeeklyQuota v-if="connected" admin :groups="groups" :revision="quotaRevision" />
     <div class="card connection">
       <div class="card-head">
         <Icon name="server" :size="14" />

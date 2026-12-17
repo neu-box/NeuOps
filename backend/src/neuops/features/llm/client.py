@@ -12,6 +12,7 @@ and never by changing an existing account's password.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -226,6 +227,24 @@ class Sub2APIClient:
             "GET", "admin/groups", token,
             params={"page": page, "page_size": page_size},
         )
+
+    def admin_codex_accounts(self, token: str) -> Iterator[dict[str, Any]]:
+        """Use existing snapshots only, without triggering account probes."""
+        page = 1
+        seen = 0
+        while True:
+            data = self._paginated("GET", "admin/accounts", token, params={
+                "platform": "openai", "type": "oauth", "status": "active",
+                "light": "true", "page": page, "page_size": 100,
+            })
+            items = data["items"]
+            yield from items
+            seen += len(items)
+            if seen >= data.get("total", seen):
+                return
+            if not items or data.get("page", page) != page:
+                raise Sub2APIError("sub2api 账号分页数据不完整")
+            page += 1
 
     def admin_usage(self, token: str, user_id: int, *, dates: dict[str, str],
                     page: int, page_size: int) -> dict[str, Any]:

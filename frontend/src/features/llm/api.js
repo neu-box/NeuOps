@@ -3,6 +3,9 @@ import { api } from '../../shared/api/http'
 
 export const getService = () => api.get('/integrations/sub2api/service')
 export const getAccount = () => api.get('/integrations/sub2api/account')
+export const getWeeklyQuota = (admin, signal) => api.get(
+  admin ? '/integrations/sub2api/admin/weekly-quota' : '/integrations/sub2api/weekly-quota',
+  { signal })
 const usagePath = userId => userId == null
   ? '/integrations/sub2api/usage'
   : `/integrations/sub2api/admin/users/${encodeURIComponent(userId)}/usage`

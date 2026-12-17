@@ -126,6 +126,24 @@ def personal_usage_summary():
         return _respond_error(exc)
 
 
+def _quota_response(fetch):
+    if request.args:
+        return {"error": "周额度不接受查询参数"}, 400
+    try:
+        return fetch(), 200, {"Cache-Control": "no-store"}
+    except (Sub2APIError, Sub2APIStoreError, PermissionError):
+        # Do not expose administrator API errors or propagate its 401 to NeuOps.
+        return {"error": "Codex 周额度暂不可用"}, 503
+    except Exception as exc:
+        return _respond_error(exc)
+
+
+@integrations_bp.get("/sub2api/weekly-quota")
+@require_sub2api_access
+def personal_weekly_quota():
+    return _quota_response(lambda: _service().personal_weekly_quota(get_current_user()))
+
+
 def _usage_paging() -> dict[str, int]:
     if set(request.args) - {"days", "page"}:
         raise ValueError("仅支持 days 和 page 参数")
@@ -362,6 +380,12 @@ def admin_groups():
         return {"groups": _service().admin_list_groups()}, 200
     except Exception as exc:
         return _respond_error(exc)
+
+
+@integrations_bp.get("/sub2api/admin/weekly-quota")
+@require_admin
+def admin_weekly_quota():
+    return _quota_response(lambda: _service().admin_weekly_quota())
 
 
 @integrations_bp.get("/sub2api/admin/links")
