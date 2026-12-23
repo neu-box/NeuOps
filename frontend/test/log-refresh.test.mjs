@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import * as Vue from 'vue'
 import * as utils from '../src/shared/format.js'
+import * as timing from '../src/features/tasks/timing.js'
 import * as polling from '../src/shared/composables/polling.js'
 
 const intervals = new Map()
@@ -50,6 +51,8 @@ function mount(relativePath, props, api, route) {
       value = { getAllNodes: async () => api.post('/nodes/get_all_nodes', {}) }[binding.imported]
     } else if (binding.source === '../../../shared/format') {
       value = utils[binding.imported]
+    } else if (binding.source === '../timing') {
+      value = timing[binding.imported]
     } else if (binding.source === '../../../shared/composables/polling') {
       value = polling[binding.imported]
     } else if (binding.source === '../../../shared/store') {

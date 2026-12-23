@@ -34,7 +34,7 @@ export function memUsedPercent(idle, total) {
 }
 
 // NeuOps/Worker return Unix seconds; sub2api returns RFC 3339 date strings.
-function parseTime(value) {
+export function parseTime(value) {
   if (value == null || (typeof value === 'string' && !value.trim())) return null
   let d
   if (typeof value === 'number' ||
@@ -136,6 +136,10 @@ function compactDuration(seconds) {
   }
   if (total >= 60) return `${Math.floor(total / 60)}m${total % 60 > 0 ? total % 60 + 's' : ''}`
   return `${total}s`
+}
+
+export function durationText(seconds) {
+  return compactDuration(seconds)
 }
 
 /** Presentation only: submissions, reruns and the API retain the full command. */

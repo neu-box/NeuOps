@@ -12,8 +12,9 @@ import Icon from '../../../shared/ui/Icon.vue'
 import { getTask, getTaskLogText } from '../api'
 import { getAllNodes } from '../../nodes/api'
 import { toast } from '../../../shared/store'
-import { handleCR, statusLabel, formatTime, downloadText, estimatedRuntimeText, truncateCommand } from '../../../shared/format'
+import { handleCR, statusLabel, formatTime, durationText, downloadText, estimatedRuntimeText, truncateCommand } from '../../../shared/format'
 import { setPolling } from '../../../shared/composables/polling'
+import { useTaskTiming } from '../timing'
 
 const route = useRoute()
 const router = useRouter()
@@ -21,6 +22,7 @@ const nodeId = computed(() => route.params.nodeId)
 const taskId = computed(() => route.params.taskId)
 
 const task = ref(null)
+const { startedAt, finishedAt, queueDuration, runtimeDuration } = useTaskTiming(task)
 const nodeName = ref('')
 const logText = ref('')
 const state = ref('loading')       // loading | done | error
@@ -225,6 +227,10 @@ function exportLog() {
         </span>
         <span class="k">创建</span><span class="v">{{ formatTime(task.created_at) }}</span>
         <span class="k">预估耗时</span><span class="v">{{ estimatedRuntimeText(task.est_time) }}</span>
+        <span class="k">开始时间</span><span class="v">{{ formatTime(startedAt) }}</span>
+        <span class="k">结束时间</span><span class="v">{{ formatTime(finishedAt) }}</span>
+        <span class="k">排队时长</span><span class="v">{{ queueDuration == null ? '—' : durationText(queueDuration) }}</span>
+        <span class="k">实际运行时长</span><span class="v">{{ runtimeDuration == null ? '—' : durationText(runtimeDuration) }}</span>
         <span class="k">状态</span>
         <span class="v">
           {{ statusLabel(task.status) }}

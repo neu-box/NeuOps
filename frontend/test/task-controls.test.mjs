@@ -5,6 +5,7 @@ import { parse, compileScript, compileTemplate } from '@vue/compiler-sfc'
 import * as Vue from 'vue'
 import { renderToString } from '@vue/server-renderer'
 import * as format from '../src/shared/format.js'
+import * as timing from '../src/features/tasks/timing.js'
 import { timeoutParams, MAX_TIMEOUT_SECONDS } from '../src/features/tasks/timeout.js'
 
 const intervals = new Set()
@@ -31,6 +32,7 @@ function component(path, api = {}, withTemplate = false) {
     let value
     if (binding.source === 'vue') value = Vue[binding.imported]
     else if (binding.source === '../../../shared/format') value = format[binding.imported]
+    else if (binding.source === '../timing') value = timing[binding.imported]
     else if (binding.source === '../../../shared/store') value = store[binding.imported]
     else if (binding.source === '../../../shared/composables/polling') value = (fn, ms) => {
       const timer = setInterval(fn, ms)
@@ -147,6 +149,17 @@ try {
   assert.match(queued, /预估耗时<\/span><span class="v">140 分钟/)
   assert.ok(queued.includes(format.etaText(30)))
   assert.ok(queued.includes('1 小时'))
+  const completed = await renderToString(Vue.createSSRApp(taskLog, {
+    task: {
+      status: 'completed', created_at: 1000, started_at: 1120,
+      execution_started_at: 1150,
+      finished_at: 1300, est_time: 10,
+    },
+  }))
+  assert.ok(completed.includes('开始时间'))
+  assert.ok(completed.includes('结束时间'))
+  assert.ok(completed.includes('排队时长</span><span class="v">2m30s'))
+  assert.ok(completed.includes('实际运行时长</span><span class="v">2m30s'))
   for (const est_time of [0, undefined]) {
     const running = await renderToString(Vue.createSSRApp(taskLog, { task: { status: 'running', est_time } }))
     assert.match(running, /预估耗时<\/span><span class="v">未设置/)

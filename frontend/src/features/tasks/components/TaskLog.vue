@@ -3,12 +3,13 @@
  * 任务日志查看器：元数据 + 全量拉取（带进度）+ 导出。
  * 排队中的任务无日志：只显示基本信息（位置/优先级/预计等待）。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
 import Icon from '../../../shared/ui/Icon.vue'
 import { getTaskLogText } from '../api'
 import { toast } from '../../../shared/store'
-import { handleCR, statusLabel, formatTime, downloadText, estimatedRuntimeText, etaText, idleWatchdogText, truncateCommand } from '../../../shared/format'
+import { handleCR, statusLabel, formatTime, durationText, downloadText, estimatedRuntimeText, etaText, idleWatchdogText, truncateCommand } from '../../../shared/format'
 import { setPolling } from '../../../shared/composables/polling'
+import { useTaskTiming } from '../timing'
 
 const props = defineProps({
   task: { type: Object, default: null },  // 任务元数据
@@ -24,6 +25,7 @@ const logBody = ref(null)
 const autoRefresh = ref(false)
 const loading = ref(false)
 const showFullCommand = ref(false)
+const { startedAt, finishedAt, queueDuration, runtimeDuration } = useTaskTiming(toRef(props, 'task'))
 watch(() => props.task?.command, () => { showFullCommand.value = false })
 let reloadSeq = 0
 let activeRequest = null
@@ -193,6 +195,10 @@ function formatTimeout(seconds) {
         </span>
         <span class="k">创建</span><span class="v">{{ formatTime(task.created_at) }}</span>
         <span class="k">预估耗时</span><span class="v">{{ estimatedRuntimeText(task.est_time) }}</span>
+        <span class="k">开始时间</span><span class="v">{{ formatTime(startedAt) }}</span>
+        <span class="k">结束时间</span><span class="v">{{ formatTime(finishedAt) }}</span>
+        <span class="k">排队时长</span><span class="v">{{ queueDuration == null ? '—' : durationText(queueDuration) }}</span>
+        <span class="k">实际运行时长</span><span class="v">{{ runtimeDuration == null ? '—' : durationText(runtimeDuration) }}</span>
         <span class="k">执行超时</span><span class="v">{{ task.timeout_seconds ? formatTimeout(task.timeout_seconds) : '不限' }}</span>
         <template v-if="task.effective_timeout_seconds && task.effective_timeout_seconds !== task.timeout_seconds">
           <span class="k">节点生效上限</span><span class="v">{{ formatTimeout(task.effective_timeout_seconds) }}</span>
