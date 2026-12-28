@@ -12,7 +12,7 @@ import Icon from '../../../shared/ui/Icon.vue'
 import { getTask, getTaskLogText } from '../api'
 import { getAllNodes } from '../../nodes/api'
 import { toast } from '../../../shared/store'
-import { handleCR, statusLabel, formatTime, durationText, downloadText, estimatedRuntimeText, truncateCommand } from '../../../shared/format'
+import { handleCR, statusLabel, formatTime, durationText, downloadText, estimatedRuntimeText, taskDeviceCount, truncateCommand } from '../../../shared/format'
 import { setPolling } from '../../../shared/composables/polling'
 import { useTaskTiming } from '../timing'
 
@@ -222,7 +222,7 @@ function exportLog() {
         <span class="k">节点</span><span class="v">{{ nodeName }}</span>
         <span class="k">资源</span>
         <span class="v">
-          CPU={{ task.cpu || 0 }}  内存={{ task.mem || 0 }}  设备={{ task.device_num || 0 }}
+          CPU={{ task.cpu || 0 }}  内存={{ task.mem || 0 }}  设备={{ taskDeviceCount(task) }}
           <template v-if="task.devices && task.devices.length">（{{ task.devices.join(', ') }}）</template>
         </span>
         <span class="k">创建</span><span class="v">{{ formatTime(task.created_at) }}</span>

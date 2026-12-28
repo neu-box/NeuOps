@@ -114,6 +114,18 @@ export function estimatedRuntimeText(minutes) {
   return Number.isInteger(value) && value > 0 ? `${value} 分钟` : '未设置'
 }
 
+/** 指定卡号时 Worker 会把 device_num 设为 0，优先按卡号或实际设备列表计数。 */
+export function taskDeviceCount(task) {
+  if (!task || typeof task !== 'object') return 0
+  const ids = Array.isArray(task.device_ids)
+    ? task.device_ids.filter(value => value != null && String(value).trim() !== '')
+    : []
+  if (ids.length) return ids.length
+  if (Array.isArray(task.devices) && task.devices.length) return task.devices.length
+  const count = Number(task.device_num)
+  return Number.isFinite(count) && count > 0 ? count : 0
+}
+
 export function etaText(eta) {
   if (eta == null) return ''
   if (eta >= 60) {

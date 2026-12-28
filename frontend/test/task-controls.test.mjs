@@ -160,6 +160,9 @@ try {
   assert.ok(completed.includes('结束时间'))
   assert.ok(completed.includes('排队时长</span><span class="v">2m30s'))
   assert.ok(completed.includes('实际运行时长</span><span class="v">2m30s'))
+  assert.equal(format.taskDeviceCount({ device_num: 0, device_ids: ['0', '2'] }), 2)
+  assert.equal(format.taskDeviceCount({ device_num: 0, devices: ['234:0', '234:2'] }), 2)
+  assert.equal(format.taskDeviceCount({ device_num: 1, device_ids: [] }), 1)
   for (const est_time of [0, undefined]) {
     const running = await renderToString(Vue.createSSRApp(taskLog, { task: { status: 'running', est_time } }))
     assert.match(running, /预估耗时<\/span><span class="v">未设置/)

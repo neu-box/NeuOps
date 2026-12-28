@@ -7,7 +7,7 @@ import { computed, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
 import Icon from '../../../shared/ui/Icon.vue'
 import { getTaskLogText } from '../api'
 import { toast } from '../../../shared/store'
-import { handleCR, statusLabel, formatTime, durationText, downloadText, estimatedRuntimeText, etaText, idleWatchdogText, truncateCommand } from '../../../shared/format'
+import { handleCR, statusLabel, formatTime, durationText, downloadText, estimatedRuntimeText, taskDeviceCount, etaText, idleWatchdogText, truncateCommand } from '../../../shared/format'
 import { setPolling } from '../../../shared/composables/polling'
 import { useTaskTiming } from '../timing'
 
@@ -190,7 +190,7 @@ function formatTimeout(seconds) {
         </span>
         <span class="k">资源</span>
         <span class="v">
-          CPU={{ task.cpu || 0 }}  内存={{ task.mem || 0 }}  设备={{ task.device_num || 0 }}
+          CPU={{ task.cpu || 0 }}  内存={{ task.mem || 0 }}  设备={{ taskDeviceCount(task) }}
           <template v-if="task.devices && task.devices.length">（{{ task.devices.join(', ') }}）</template>
         </span>
         <span class="k">创建</span><span class="v">{{ formatTime(task.created_at) }}</span>
