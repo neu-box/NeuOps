@@ -73,6 +73,14 @@ OS 账号；提交任务时以凭据用户名作为 worker 侧 `user_id`（未�
 | GET | `/api/nodes/config` | 已配置节点列表 |
 | POST | `/api/nodes/config/add` | `{name, host, port}` — **仅管理员** |
 | POST | `/api/nodes/config/remove` | `{name}` — **仅管理员** |
+| GET / PATCH | `/api/nodes/<node_id>/runtime` | 读取或部分更新该节点运行配置，仅管理员 |
+| POST | `/api/nodes/<node_id>/runtime/reset` | 恢复启动配置，仅管理员 |
+
+Master 的 `NEU_BOX_ADMIN_KEYS_FILE` 指向 JSON 文件，按节点配置中的 `host:port` 查找对应密钥。
+Worker 的 `NEU_BOX_ADMIN_KEY_FILE` 文件保存对应的单行随机密钥（至少 32 字节）。两个文件仅服务账号可读。
+由 Master 签名转发请求，浏览器不接触密钥。缺少映射返回 503，旧 Worker 不支持时返回 502。
+PATCH 例子为 `{"revision":2,"policy":"fifo","idle":{"timeout_seconds":1200},"protected_devices":[0,2]}`。
+写入与重置均须传入上次读取的 `protection.revision`。返回的 `pending_policy` 和 `protection.pending` 表示尚未生效的配置。
 
 ## 命令任务
 

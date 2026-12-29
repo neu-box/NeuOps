@@ -119,3 +119,43 @@ def test_get_all_nodes_requires_login(env):
     anon = app.test_client()
     resp = anon.post("/api/nodes/get_all_nodes", json={})
     assert resp.status_code == 401
+
+
+def test_runtime_requires_admin_and_per_node_signature(env, tmp_path, monkeypatch):
+    import hmac
+    import secrets
+
+    client = env["client"]
+    route = "/api/nodes/node-1/runtime"
+    for method, url in [("GET", route), ("PATCH", route), ("POST", route + "/reset")]:
+        assert client.open(url, method=method, json={}).status_code == 403
+    assert env["calls"]["other"] == 0
+    Database.get_instance().create_user("admin", PASSWORD, role="admin")
+    assert client.post("/api/auth/login", json={
+        "username": "admin", "password": PASSWORD,
+    }).status_code == 200
+    monkeypatch.delenv("NEU_BOX_ADMIN_KEYS_FILE", raising=False)
+    assert client.get(route).status_code == 503
+    assert client.get("/api/nodes/other/runtime").status_code == 404
+    secret = secrets.token_hex(32)
+    path = tmp_path / "keys.json"
+    path.write_text(json.dumps({"127.0.0.1:50000": secret}))
+    monkeypatch.setenv("NEU_BOX_ADMIN_KEYS_FILE", str(path))
+    sent = []
+
+    def transport(method, url, *, headers, data, allow_redirects, **kwargs):
+        assert not allow_redirects
+        endpoint = "/admin/config/reset" if method == "POST" else "/admin/config"
+        assert url == "http://127.0.0.1:50000" + endpoint
+        timestamp = headers["X-NeuBox-Time"]
+        msg = f"{method}\n{endpoint}\n{timestamp}\n".encode() + data
+        assert headers["X-NeuBox-Signature"] == hmac.digest(secret.encode(), msg, "sha256").hex()
+        sent.append((method, json.loads(data) if data else None))
+        return _FakeResponse(200, {"policy": "fifo"})
+
+    monkeypatch.setattr(Nodes_Pool.get_nodes_pool(), "_request", transport)
+    body = {"policy": "fifo", "revision": 0}
+    assert client.get(route).get_json() == {"policy": "fifo"}
+    assert client.patch(route, json=body).status_code == 200
+    assert client.post(route + "/reset", json={"revision": 1}).status_code == 200
+    assert sent == [("GET", None), ("PATCH", body), ("POST", {"revision": 1})]
