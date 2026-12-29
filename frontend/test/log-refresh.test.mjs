@@ -40,9 +40,9 @@ function mount(relativePath, props, api, route) {
       value = binding.imported === 'useRoute' ? () => route : () => ({ push() {} })
     } else if (binding.source === '../api') {
       value = {
-        getTaskLogText: (taskId, nodeId, onProgress, signal) =>
+        getTaskLogText: (taskId, nodeId, onProgress, signal, offset = 0) =>
           api.getTextWithProgress(
-            `/tasks/${taskId}/log?node_id=${nodeId}&raw=1`,
+            `/tasks/${taskId}/log?node_id=${nodeId}&raw=1&offset=${offset}`,
             onProgress, signal),
         getTask: async (taskId, nodeId) => api.get(
           `/tasks/${taskId}?node_id=${nodeId}`),
@@ -82,7 +82,7 @@ function network() {
       get: async path => ({ task_id: path.split('/')[2].split('?')[0], status }),
       getTextWithProgress: (path, progress, signal) => {
         calls.push({ path, signal })
-        if (!defer) return Promise.resolve('sample log')
+        if (!defer) return Promise.resolve(path.includes('offset=6') ? ' next' : '日志')
         defer = false
         return new Promise((resolve, reject) => {
           signal.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')), { once: true })
@@ -111,6 +111,8 @@ try {
   panel.state().autoRefresh = true
   await tick()
   assert.equal(panelNetwork.calls.length, 2)
+  assert.match(panelNetwork.calls[1].path, /offset=6$/, 'offset is UTF-8 bytes')
+  assert.equal(panel.state().logText, '日志 next')
   panel.state().autoRefresh = false
   await tick()
   assert.equal(panelNetwork.calls.length, 2)

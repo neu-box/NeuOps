@@ -82,6 +82,11 @@ Worker 的 `NEU_BOX_ADMIN_KEY_FILE` 文件保存对应的单行随机密钥（�
 PATCH 例子为 `{"revision":2,"policy":"fifo","idle":{"timeout_seconds":1200},"protected_devices":[0,2]}`。
 写入与重置均须传入上次读取的 `protection.revision`。返回的 `pending_policy` 和 `protection.pending` 表示尚未生效的配置。
 
+## 任务页
+
+任务页左侧显示队列，右侧显示选中任务的日志和详情。拖动分隔条或聚焦后按左右方向键调整宽度，比例按账号在本机保存。窄屏时日志自动移到队列下方。
+日志与详情分开查看，日志自动刷新默认关闭。
+
 ## 命令任务
 
 任务物理上在 worker 节点队列中，NeuOps 原样转发；`task_submissions` 表记录

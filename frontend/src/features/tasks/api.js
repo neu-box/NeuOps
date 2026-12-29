@@ -17,6 +17,6 @@ export const getTaskLog = (taskId, nodeId, params = {}) => {
 }
 export const taskLogPath = (taskId, nodeId) =>
   `/tasks/${encodeURIComponent(taskId)}/log?node_id=${encodeURIComponent(nodeId)}&raw=1`
-export const getTaskLogText = (taskId, nodeId, onProgress, signal) =>
-  api.getTextWithProgress(taskLogPath(taskId, nodeId), onProgress, signal)
+export const getTaskLogText = (taskId, nodeId, onProgress, signal, offset = 0) =>
+  api.getTextWithProgress(taskLogPath(taskId, nodeId) + (offset ? `&offset=${offset}&limit=2147483647` : ""), onProgress, signal)
 export const deleteTasks = body => api.delete('/tasks', body)

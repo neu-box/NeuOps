@@ -43,7 +43,7 @@ function isActive(name) {
 </script>
 
 <template>
-  <div class="shell" :class="{ 'compact-shell': isActive('discussions') || isActive('sub2api') || isActive('admin-sub2api') }">
+  <div class="shell" :class="{ 'compact-shell': ['tasks', 'discussions', 'sub2api', 'admin-sub2api'].some(isActive) }">
     <aside class="sidebar" :class="{ expanded: mobileMenu }">
       <button class="mobile-nav btn btn-ghost" :aria-expanded="mobileMenu"
               @click="mobileMenu = !mobileMenu">

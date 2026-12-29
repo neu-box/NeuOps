@@ -40,7 +40,7 @@ function component(path, api = {}, withTemplate = false) {
     }
     else if (binding.source === '../../../shared/ui/Drawer.vue') value = component('../src/shared/ui/Drawer.vue', api, true)
     else if (binding.source === '../timeout') value = timeoutParams
-    else if (binding.source === '../api' || binding.source === '../../nodes/api') value = api[binding.imported]
+    else if (binding.source.endsWith('/api')) value = api[binding.imported]
     else value = noComponent
     return [name, value]
   })
@@ -112,6 +112,14 @@ try {
   const pageHTML = await renderToString(Vue.createSSRApp(component('../src/features/tasks/pages/TasksView.vue', {}, true)))
   assert.ok(pageHTML.includes('新建任务'))
   assert.ok(pageHTML.includes('queue-card'))
+  assert.ok(!pageHTML.includes('全部节点'))
+  assert.doesNotMatch(pageHTML, /切换上下|切换左右|切换队列与日志布局/)
+  const queueHTML = await renderToString(Vue.createSSRApp(
+    component('../src/features/tasks/components/QueueList.vue', {}, true),
+    { tasks: [{ task_id: 'q1', user_id: 'alice', command: 'python train.py', status: 'queued', position: 1 }] },
+  ))
+  assert.match(queueHTML, />用户<.*>排位<.*>任务</s)
+  assert.match(queueHTML, />alice<.*>1<.*>train\.py</s)
   assert.ok(!pageHTML.includes('核心数'), 'submission parameters are absent from the main page when the drawer is closed')
 
   // The same card id on another node replaces, rather than merges, selection.
@@ -181,10 +189,13 @@ try {
   const uploaded = []
   const rejectedCommands = new Set()
   let afterSubmit = null
-  let queueHandler = async () => ({ queue: [], groups: [] })
+  const queueRequests = []
+  let availableNodes = nodes
+  let queueHandler = async id => ({ queue: [{ task_id: id + '-task' }] })
   const api = {
-    getAllNodes: async () => ({ nodes }), listSandboxes: async () => ({ sandboxes: [] }),
-    listMainQueue: async () => ({ queue: [] }), listMyQueue: async nodeId => queueHandler(nodeId),
+    getAllNodes: async () => ({ nodes: availableNodes }), listSandboxes: async () => ({ sandboxes: [] }),
+    listMainQueue: async id => { queueRequests.push(['all', id]); return { queue: [] } },
+    listMyQueue: async id => { queueRequests.push(['mine', id]); return queueHandler(id) },
     submitCommand: async body => { if (rejectedCommands.has(body.command)) throw new Error('submit failed'); submitted.push(structuredClone(body)); afterSubmit?.(); return { position: 1 } },
     submitScript: async data => { uploaded.push(JSON.parse(data.get('params'))); return { position: 1, script_name: 'setup.sh' } },
     deleteTasks: async () => ({}),
@@ -192,6 +203,25 @@ try {
   const tasks = mount('../src/features/tasks/pages/TasksView.vue', {}, api)
   await flush()
   const state = tasks.state()
+  assert.deepEqual(queueRequests, [['mine', 'a']], 'load only the first node on entry')
+  assert.equal(state.queue[0].node_id, 'a')
+  state.queueMode = 'all'
+  await flush()
+  assert.deepEqual(queueRequests.at(-1), ['all', 'a'])
+  state.queueMode = 'mine'
+  await flush()
+  assert.equal(state.queueWidth, 42)
+  state.resizeKey({ key: 'ArrowDown' })
+  assert.equal(state.queueWidth, 42)
+  state.resizeKey({ key: 'ArrowRight', preventDefault() {} })
+  assert.equal(state.queueWidth, 44)
+  state.queue = [{task_id:"a",status:"running"}, {task_id:"b",status:"queued",command:"Train"}]
+  state.filter = "queued"
+  state.query = "train"
+  assert.deepEqual(state.filtered.map(t => t.task_id), ["b"])
+  state.filter = "all"
+  state.query = ""
+  state.queue = []
   assert.equal(state.submitOpen, false)
   state.openSubmit()
   assert.equal(state.selectedNodeId, null)
@@ -288,6 +318,20 @@ try {
   await flush()
   assert.equal(state.queue[0].task_id, 'b-task')
   assert.equal(state.queue[0].node_id, 'b')
+  await state.loadNodes()
+  assert.equal(state.queueNodeId, 'b', 'polling keeps the chosen node')
+  availableNodes = [nodes[0]]
+  queueHandler = async id => ({ queue: [{ task_id: id + '-task' }] })
+  await state.loadNodes()
+  await flush()
+  assert.equal(state.queue[0].node_id, 'a', 'fall back to the first remaining node')
+  availableNodes = []
+  const requestCount = queueRequests.length
+  await state.loadNodes()
+  await flush()
+  await state.loadQueue()
+  assert.deepEqual(state.queue, [])
+  assert.equal(queueRequests.length, requestCount, 'never query an aggregate queue')
   tasks.unmount()
   assert.equal(intervals.size, 0)
   console.log('Task controls: per-node cards, legacy metrics, timeout, batch snapshot, script and rerun checks passed')
