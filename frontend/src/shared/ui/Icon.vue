@@ -10,6 +10,7 @@ defineProps({
 
 const ICONS = {
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  activity: '<path d="M2 12h5l3-9 4 18 3-9h5"/>',
   terminal: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>',
   flask: '<path d="M10 2v6L4.5 17.5A2 2 0 0 0 6.24 21h11.52a2 2 0 0 0 1.74-3.5L14 8V2"/><path d="M8.5 2h7"/><path d="M7 15h10"/>',
   receipt: '<path d="M4 2v20l2.5-1.5L9 22l2.5-1.5L14 22l2.5-1.5L19 22V2l-2.5 1.5L14 2l-2.5 1.5L9 2 6.5 3.5 4 2Z"/><path d="M8 7h8"/><path d="M8 11h8"/><path d="M8 15h5"/>',

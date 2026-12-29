@@ -82,10 +82,16 @@ Worker 的 `NEU_BOX_ADMIN_KEY_FILE` 文件保存对应的单行随机密钥（�
 PATCH 例子为 `{"revision":2,"policy":"fifo","idle":{"timeout_seconds":1200},"protected_devices":[0,2]}`。
 写入与重置均须传入上次读取的 `protection.revision`。返回的 `pending_policy` 和 `protection.pending` 表示尚未生效的配置。
 
-## 任务页
+## 资源状态与任务页
+
+登录用户可在 `/resources` 查看各节点状态。首次加载和手动刷新使用 `refresh=true`，默认每 5 秒读取一次缓存，页面隐藏时暂停。只请求当前展开节点的沙盒列表。
+“在此提交任务”通过 `/tasks?submit=<node_id>` 打开表单，校验目标节点在线后预选该节点。入口参数用后移除，链接本身不会提交任务。
 
 任务页左侧显示队列，右侧显示选中任务的日志和详情。拖动分隔条或聚焦后按左右方向键调整宽度，比例按账号在本机保存。窄屏时日志自动移到队列下方。
 日志与详情分开查看，日志自动刷新默认关闭。
+
+“新建任务”弹窗中的命令、批量命令和脚本共用设备参数。自动分配使用 `device_num`，省略 `device_ids`。
+指定卡号时发送 `device_num: 0` 和非空字符串数组，如 `device_ids: ["1","3"]`。选卡使用当前节点的 `dev_status`，排除遥测中映射不确定的设备。
 
 ## 命令任务
 

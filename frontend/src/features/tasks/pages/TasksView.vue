@@ -1,16 +1,18 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import Icon from '../../../shared/ui/Icon.vue'
 import Modal from '../../../shared/ui/Modal.vue'
 import Drawer from '../../../shared/ui/Drawer.vue'
-import NodeList from '../../nodes/components/NodeList.vue'
+import DevicePicker from '../components/DevicePicker.vue'
+import { nodeDevices, canSelectDevice } from '../../nodes/devices'
 import QueueList from '../components/QueueList.vue'
 import Stepper from '../../../shared/ui/Stepper.vue'
 import TaskLog from '../components/TaskLog.vue'
 import TaskTimeoutField from '../components/TaskTimeoutField.vue'
 import { timeoutParams } from '../timeout'
 import { submitCommand as postCommand, submitScript, listMainQueue, listMyQueue, deleteTasks } from '../api'
-import { getAllNodes, listSandboxes as getSandboxes } from '../../nodes/api'
+import { getAllNodes } from '../../nodes/api'
 import { authRO, toast } from '../../../shared/store'
 import { joinCommandLines, memToGB, statusLabel } from '../../../shared/format'
 import { setPolling } from '../../../shared/composables/polling'
@@ -20,34 +22,25 @@ const user = computed(() => authRO.user)
 // ── 节点 ────────────────────────────────────────────────────
 const nodes = ref([])
 const selectedNodeId = ref(null)
-const resourcesOpen = ref(false)
-const returnToSubmit = ref(false)
-function adjustCards() {
-  returnToSubmit.value = true
-  submitOpen.value = false
-  resourcesOpen.value = true
-}
-watch(resourcesOpen, open => {
-  if (!open && returnToSubmit.value) {
-    returnToSubmit.value = false
-    submitOpen.value = true
-  }
-})
+const route = useRoute()
+const router = useRouter()
 const nodesBusy = ref(false)
-const sandboxes = ref([])
+const manualCards = ref(false)
 const deviceIds = ref([])
 
-async function loadNodes(live = false) {
+async function loadNodes(live = false, submitNodeId = null) {
   nodesBusy.value = true
   try {
     const data = await getAllNodes(live)
     nodes.value = data.nodes || []
-    const cur = nodes.value.find(n => n.node_id === selectedNodeId.value)
-    // Node selection is deliberately never automatic: both command and
-    // upload submission require the user to pick a node explicitly.
-    if (!cur) {
-      selectedNodeId.value = null
-      deviceIds.value = []
+    if (!selectedNode.value) selectNode(null)
+    if (submitNodeId) {
+      if (nodes.value.some(n => n.node_id === submitNodeId && n.status === 'online')) {
+        selectNode(submitNodeId)
+        openSubmit()
+      } else {
+        toast('该节点已离线或被移除，请重新选择执行节点', 'error')
+      }
     }
   } catch (e) {
     toast(e.message, 'error')
@@ -65,32 +58,21 @@ const nodeOnline = computed(() => selectedNode.value?.status === 'online')
 function selectNode(nodeId) {
   if (selectedNodeId.value === nodeId) return
   selectedNodeId.value = nodeId
-  deviceIds.value = []
-  sandboxes.value = []
-  loadSandboxes()
+  setManualCards(false)
 }
 
-async function loadSandboxes() {
-  if (!selectedNodeId.value) { sandboxes.value = []; return }
-  const nodeId = selectedNodeId.value
-  try {
-    const data = await getSandboxes(nodeId)
-    if (selectedNodeId.value === nodeId) sandboxes.value = data.sandboxes || []
-  } catch {
-    if (selectedNodeId.value === nodeId) sandboxes.value = []
-  }
+function setManualCards(manual) {
+  manualCards.value = manual
+  if (!manual) deviceIds.value = []
 }
 
-// 销毁左栏沙盒（复用 DELETE /tasks 的沙盒分流，服务端校验属主/admin）
-async function releaseSandbox({ nodeId, name }) {
-  try {
-    const data = await deleteTasks({ node_id: nodeId, task_ids: [name] })
-    toast(data?.message || `沙盒 ${name} 已销毁`, 'success')
-    loadSandboxes()
-  } catch (e) {
-    toast(e.message, 'error')
-  }
-}
+const cardError = computed(() => {
+  if (manualCards.value && !deviceIds.value.length) return '请至少指定一张卡'
+  if (!deviceIds.value.length) return ''
+  const cards = selectedNode.value ? nodeDevices(selectedNode.value) : []
+  return deviceIds.value.every(id => cards.some(c => c.minor === id && canSelectDevice(selectedNode.value, c)))
+    ? '' : '所选卡号已不可指定，请重新选择或切换为自动分配'
+})
 
 // ── 提交表单 ────────────────────────────────────────────────
 const form = reactive({
@@ -112,6 +94,7 @@ const submitting = ref(false)
 const submittingBatch = ref(false)
 const submitOpen = ref(false)
 const submitBusy = computed(() => submitting.value || submittingBatch.value)
+const canSubmit = computed(() => nodeOnline.value && !cardError.value && !submitBusy.value)
 function openSubmit() { submitOpen.value = true }
 const submitMode = ref('command')          // command | script
 const scriptFile = ref(null)
@@ -143,9 +126,7 @@ function buildTarget() {
 }
 
 function buildResourceParams() {
-  if (deviceIds.value.some(id => !Object.hasOwn(selectedNode.value?.dev_status || {}, String(id)))) {
-    throw new Error('所选卡号已不在当前节点中，请重新选择')
-  }
+  if (cardError.value) throw new Error(cardError.value)
   const params = {
     cpu: form.cpu,
     memory: form.memory,
@@ -460,17 +441,14 @@ function viewTaskLog(task) {
   logNodeId.value = task.node_id || queueNodeId.value || ''
 }
 
-// ── 节点管理入口 ────────────────────────────────────────────
-function manageNodes() {
-  if (user.value?.role === 'admin') window.location.href = '/admin/nodes'
-  else toast('仅管理员可管理节点', 'error')
-}
-
 // ── 轮询 ────────────────────────────────────────────────────
 let nodesTimer = null
 let queueTimer = null
 onMounted(() => {
-  loadNodes(true)
+  // 资源页入口只预选节点并打开表单，刷新页面时不重复打开。
+  const { submit, ...query } = route.query
+  if (submit != null) router.replace({ name: 'tasks', query })
+  loadNodes(true, submit)
   nodesTimer = setPolling(() => loadNodes(false), 60000)
   queueTimer = setPolling(() => loadQueue(), 8000)
 })
@@ -492,31 +470,11 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <div class="page-actions">
-        <button class="btn btn-ghost" @click="resourcesOpen = true"><Icon name="server" :size="15"/> 资源 / 选卡</button>
         <button class="btn btn-primary" @click="openSubmit">
           <Icon name="plus" :size="14" /> 新建任务
         </button>
       </div>
     </div>
-    <Drawer v-model="resourcesOpen" title="节点资源与选卡">
-          <NodeList
-            :nodes="nodes"
-            :selected-id="selectedNodeId"
-            :busy="nodesBusy"
-            :device-ids="deviceIds"
-            :sandboxes="sandboxes"
-            :my-username="user?.username"
-            :is-admin="user?.role === 'admin'"
-            @select="selectNode"
-            @refresh="() => loadNodes(true)"
-            @manage="manageNodes"
-            @update:device-ids="v => deviceIds = v"
-            @release="releaseSandbox"
-          />
-      <template #footer>
-        <button class="btn btn-primary" @click="resourcesOpen = false">{{ returnToSubmit ? '返回新建任务' : '完成' }}</button>
-      </template>
-    </Drawer>
     <div class="tasks-layout" ref="split" :class="{ 'with-log': !!logTask }"
          :style="{ '--ratio': queueWidth + '%' }">
       <div class="col-mid">
@@ -605,11 +563,16 @@ onBeforeUnmount(() => {
               </option>
             </select>
           </label>
-          <div class="submit-selection">
-            <span v-if="deviceIds.length" class="selected-devices">已指定卡 {{ deviceIds.join('、') }}</span>
-            <span v-else class="field-hint">未指定卡号时按卡数自动分配</span>
-            <button class="btn btn-ghost btn-sm" @click="adjustCards">调整选卡</button>
+          <div v-if="nodeOnline" class="submit-selection">
+            <div class="tabs" role="group" aria-label="设备分配方式">
+              <button type="button" class="tab" :class="{ active: !manualCards }"
+                      :aria-pressed="!manualCards" @click="setManualCards(false)">自动分配</button>
+              <button type="button" class="tab" :class="{ active: manualCards }"
+                      :aria-pressed="manualCards" @click="setManualCards(true)">指定卡号</button>
+            </div>
+            <span class="field-hint">{{ selectedNode.idle_devices }} / {{ selectedNode.total_devices }} 卡空闲</span>
           </div>
+          <DevicePicker v-if="nodeOnline && manualCards" :node="selectedNode" v-model:device-ids="deviceIds" />
         </div>
         <div class="tabs mb-8">
           <button class="tab" :class="{ active: submitMode === 'command' }"
@@ -640,9 +603,9 @@ onBeforeUnmount(() => {
           </div>
           <div class="field" style="flex:1">
             <label class="field-label">设备 <span class="field-hint">卡数</span></label>
-            <span v-if="deviceIds.length" class="selected-devices">已指定卡 {{ deviceIds.join('、') }}</span>
+            <span v-if="manualCards" class="selected-devices">{{ deviceIds.length ? '已指定卡 ' + deviceIds.join('、') : '尚未选卡' }}</span>
             <Stepper v-else v-model="form.deviceNum" :min="0" :max="selectedNode?.total_devices ?? 16" />
-            <span class="field-hint">在节点的卡明细中勾选具体卡号</span>
+            <span v-if="!manualCards" class="field-hint">按卡数分配，0 为纯 CPU</span>
           </div>
         </div>
 
@@ -720,24 +683,24 @@ onBeforeUnmount(() => {
           <button class="btn" :disabled="submitBusy" @click="submitOpen = false">收起</button>
           <span class="grow" />
           <button v-if="submitMode === 'command'" class="btn btn-primary"
-                  :disabled="!nodeOnline || submitting || submittingBatch"
+                  :disabled="!canSubmit"
                   @click="submitCommand">
             <Icon name="play" :size="14" />
             {{ submitting ? '提交中…' : '提交命令' }}
           </button>
           <button v-else class="btn btn-primary"
-                  :disabled="!nodeOnline || !scriptFile || submitting || submittingBatch"
+                  :disabled="!canSubmit || !scriptFile"
                   @click="submitUpload">
             <Icon name="play" :size="14" />
             {{ submitting ? '提交中…' : '提交脚本' }}
           </button>
           <button v-if="submitMode === 'command'" class="btn"
-                  :disabled="!nodeOnline || submitting || submittingBatch
-                             || commandLines.length < 2"
+                  :disabled="!canSubmit || commandLines.length < 2"
                   @click="submitBatch">
             批量执行（{{ commandLines.length }} 个任务）
           </button>
           <span v-if="!nodeOnline" class="text-3 small">手动选择在线节点后可提交</span>
+          <span v-else-if="cardError" class="text-3 small">{{ cardError }}</span>
           <span v-else-if="submitMode === 'script' && !scriptFile" class="text-3 small">
             请选择脚本文件
           </span>
