@@ -285,3 +285,8 @@ export function deviceProcessLabel(process) {
   if (process.alive === false) parts.push('已退出')
   return parts.join(' · ')
 }
+
+export function taskSummary(task) {
+  const cmd = task.script_name || task.command || ''
+  return cmd.match(/(?:^|[\s/])([^/\s'"]+\.(?:py|sh))(?=\s|$|['"])/)?.[1] || truncateCommand(cmd) || task.task_id
+}

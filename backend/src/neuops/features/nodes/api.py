@@ -98,3 +98,18 @@ def list_node_sandboxes(node_id: str):
         return resp.json(), resp.status_code
     except ValueError as exc:
         return {"error": str(exc)}, 404
+
+
+@nodes_bp.route("/<node_id>/runtime", methods=["GET", "PATCH"])
+@nodes_bp.post("/<node_id>/runtime/reset")
+@require_admin
+def runtime_config(node_id: str):
+    pool = Nodes_Pool.get_nodes_pool()
+    node = pool.get_node_by_id(node_id)
+    if node is None:
+        return {"error": "节点不存在"}, 404
+    method = flask.request.method
+    body = None if method == "GET" else flask.request.get_json()
+    if method != "GET" and not isinstance(body, dict):
+        return {"error": "需要 JSON 对象"}, 400
+    return pool.runtime_request(node, method, body)

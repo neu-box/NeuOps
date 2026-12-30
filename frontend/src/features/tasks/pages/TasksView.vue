@@ -1,22 +1,18 @@
 <script setup>
-/**
- * 任务页：
- *   左栏  节点列表（选择/设备/沙盒）
- *   中栏  队列（我的队列 / 全部队列 两个 tab）；提交表单在侧边抽屉
- *   右栏  日志查看器（选中任务时显示）
- */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import Icon from '../../../shared/ui/Icon.vue'
 import Modal from '../../../shared/ui/Modal.vue'
 import Drawer from '../../../shared/ui/Drawer.vue'
-import NodeList from '../../nodes/components/NodeList.vue'
+import DevicePicker from '../components/DevicePicker.vue'
+import { nodeDevices, canSelectDevice } from '../../nodes/devices'
 import QueueList from '../components/QueueList.vue'
 import Stepper from '../../../shared/ui/Stepper.vue'
 import TaskLog from '../components/TaskLog.vue'
 import TaskTimeoutField from '../components/TaskTimeoutField.vue'
 import { timeoutParams } from '../timeout'
 import { submitCommand as postCommand, submitScript, listMainQueue, listMyQueue, deleteTasks } from '../api'
-import { getAllNodes, listSandboxes as getSandboxes } from '../../nodes/api'
+import { getAllNodes } from '../../nodes/api'
 import { authRO, toast } from '../../../shared/store'
 import { joinCommandLines, memToGB, statusLabel } from '../../../shared/format'
 import { setPolling } from '../../../shared/composables/polling'
@@ -26,21 +22,25 @@ const user = computed(() => authRO.user)
 // ── 节点 ────────────────────────────────────────────────────
 const nodes = ref([])
 const selectedNodeId = ref(null)
+const route = useRoute()
+const router = useRouter()
 const nodesBusy = ref(false)
-const sandboxes = ref([])
+const manualCards = ref(false)
 const deviceIds = ref([])
 
-async function loadNodes(live = false) {
+async function loadNodes(live = false, submitNodeId = null) {
   nodesBusy.value = true
   try {
     const data = await getAllNodes(live)
     nodes.value = data.nodes || []
-    const cur = nodes.value.find(n => n.node_id === selectedNodeId.value)
-    // Node selection is deliberately never automatic: both command and
-    // upload submission require the user to pick a node explicitly.
-    if (!cur) {
-      selectedNodeId.value = null
-      deviceIds.value = []
+    if (!selectedNode.value) selectNode(null)
+    if (submitNodeId) {
+      if (nodes.value.some(n => n.node_id === submitNodeId && n.status === 'online')) {
+        selectNode(submitNodeId)
+        openSubmit()
+      } else {
+        toast('该节点已离线或被移除，请重新选择执行节点', 'error')
+      }
     }
   } catch (e) {
     toast(e.message, 'error')
@@ -51,38 +51,28 @@ async function loadNodes(live = false) {
 
 const selectedNode = computed(() =>
   nodes.value.find(n => n.node_id === selectedNodeId.value) || null)
+// 默认只浏览第一台机器，新建任务仍需显式选择执行节点。
+const queueNodeId = computed(() => selectedNodeId.value ?? nodes.value[0]?.node_id ?? null)
 const nodeOnline = computed(() => selectedNode.value?.status === 'online')
 
 function selectNode(nodeId) {
   if (selectedNodeId.value === nodeId) return
   selectedNodeId.value = nodeId
-  deviceIds.value = []
-  sandboxes.value = []
-  loadSandboxes()
-  loadQueue(true)
+  setManualCards(false)
 }
 
-async function loadSandboxes() {
-  if (!selectedNodeId.value) { sandboxes.value = []; return }
-  const nodeId = selectedNodeId.value
-  try {
-    const data = await getSandboxes(nodeId)
-    if (selectedNodeId.value === nodeId) sandboxes.value = data.sandboxes || []
-  } catch {
-    if (selectedNodeId.value === nodeId) sandboxes.value = []
-  }
+function setManualCards(manual) {
+  manualCards.value = manual
+  if (!manual) deviceIds.value = []
 }
 
-// 销毁左栏沙盒（复用 DELETE /tasks 的沙盒分流，服务端校验属主/admin）
-async function releaseSandbox({ nodeId, name }) {
-  try {
-    const data = await deleteTasks({ node_id: nodeId, task_ids: [name] })
-    toast(data?.message || `沙盒 ${name} 已销毁`, 'success')
-    loadSandboxes()
-  } catch (e) {
-    toast(e.message, 'error')
-  }
-}
+const cardError = computed(() => {
+  if (manualCards.value && !deviceIds.value.length) return '请至少指定一张卡'
+  if (!deviceIds.value.length) return ''
+  const cards = selectedNode.value ? nodeDevices(selectedNode.value) : []
+  return deviceIds.value.every(id => cards.some(c => c.minor === id && canSelectDevice(selectedNode.value, c)))
+    ? '' : '所选卡号已不可指定，请重新选择或切换为自动分配'
+})
 
 // ── 提交表单 ────────────────────────────────────────────────
 const form = reactive({
@@ -104,6 +94,7 @@ const submitting = ref(false)
 const submittingBatch = ref(false)
 const submitOpen = ref(false)
 const submitBusy = computed(() => submitting.value || submittingBatch.value)
+const canSubmit = computed(() => nodeOnline.value && !cardError.value && !submitBusy.value)
 function openSubmit() { submitOpen.value = true }
 const submitMode = ref('command')          // command | script
 const scriptFile = ref(null)
@@ -135,9 +126,7 @@ function buildTarget() {
 }
 
 function buildResourceParams() {
-  if (deviceIds.value.some(id => !Object.hasOwn(selectedNode.value?.dev_status || {}, String(id)))) {
-    throw new Error('所选卡号已不在当前节点中，请重新选择')
-  }
+  if (cardError.value) throw new Error(cardError.value)
   const params = {
     cpu: form.cpu,
     memory: form.memory,
@@ -272,8 +261,40 @@ async function submitBatch() {
 // ── 队列 ────────────────────────────────────────────────────
 const queueMode = ref('mine')   // mine | all
 const queue = ref([])           // 展平后的任务行
+const query = ref('')
+const filter = ref('all')
+const filters = { all:'全部', running:'运行中', queued:'排队中', completed:'已完成', failed:'失败' }
+const filtered = computed(() => {
+  const needle = query.value.trim().toLowerCase()
+  return queue.value.filter(t => (filter.value === 'all' || t.status === filter.value) &&
+    [t.task_id,t.user_id,t.command].some(v => String(v || '').toLowerCase().includes(needle)))
+})
+const layoutKey = 'neuops.task-layout.' + (user.value?.username || 'anon')
+const clampWidth = n => Math.max(28, Math.min(70, Number(n) || 42))
+function readQueueWidth() {
+  try {
+    return clampWidth(JSON.parse(localStorage.getItem(layoutKey))?.horizontal)
+  } catch { return 42 }
+}
+const queueWidth = ref(readQueueWidth())
+const split = ref(null)
+function rememberWidth() {
+  try {
+    localStorage.setItem(layoutKey, JSON.stringify({ horizontal: queueWidth.value }))
+  } catch { /* 可禁用本地存储 */ }
+}
+function drag(event) {
+  if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+  const box = split.value.getBoundingClientRect()
+  queueWidth.value = clampWidth(100 * (event.clientX - box.left) / box.width)
+}
+function resizeKey(event) {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  event.preventDefault()
+  queueWidth.value = clampWidth(queueWidth.value + (event.key === 'ArrowLeft' ? -2 : 2))
+  rememberWidth()
+}
 const queueLoading = ref(false)
-const showNodeCol = ref(false)
 const checked = ref([])
 let queuePromise = null
 let queuePending = false
@@ -284,32 +305,21 @@ async function loadQueue(force = false) {
     if (force) queuePending = true
     return queuePromise
   }
-  if (queueMode.value === 'all' && !selectedNodeId.value) {
+  if (!queueNodeId.value) {
     queue.value = []
     return
   }
-  const requestNodeId = selectedNodeId.value
+  const requestNodeId = queueNodeId.value
   const requestMode = queueMode.value
-  const isCurrent = () => requestNodeId === selectedNodeId.value && requestMode === queueMode.value
+  const isCurrent = () => requestNodeId === queueNodeId.value && requestMode === queueMode.value
   queuePromise = (async () => {
     queueLoading.value = true
     try {
-      let nextQueue, nextShowNode
-      if (requestMode === 'mine' && !requestNodeId) {
-        const data = await listMyQueue()
-        nextShowNode = true
-        nextQueue = (data.groups || []).flatMap(g =>
-          g.tasks.map(t => ({ ...t, node_name: g.node_name, node_id: g.node_id })))
-      } else {
-        const data = requestMode === 'mine'
-          ? await listMyQueue(requestNodeId) : await listMainQueue(requestNodeId)
-        nextShowNode = false
-        nextQueue = (data.queue || []).map(t => ({ ...t, node_id: requestNodeId }))
-      }
+      const data = requestMode === 'mine'
+        ? await listMyQueue(requestNodeId) : await listMainQueue(requestNodeId)
       // A slower response from the previous node must not replace this node's queue.
       if (!isCurrent()) return
-      showNodeCol.value = nextShowNode
-      queue.value = nextQueue
+      queue.value = (data.queue || []).map(t => ({ ...t, node_id: requestNodeId }))
       checked.value = []
       if (logTask.value) {
         const fresh = queue.value.find(t => t.task_id === logTask.value.task_id
@@ -334,7 +344,13 @@ async function loadQueue(force = false) {
 }
 
 watch(queueMode, () => loadQueue(true))
-watch(selectedNodeId, () => loadQueue(true))
+watch(queueNodeId, () => {
+  logTask.value = null
+  checked.value = []
+  queue.value = []
+  loadQueue(true)
+})
+watch([query,filter], () => { checked.value = [] })
 
 // ── 标注（localStorage） ────────────────────────────────────
 const markKey = computed(() => `neu_marks_${user.value?.username || 'anon'}`)
@@ -353,11 +369,11 @@ function toggleMark(taskId) {
 
 // ── 删除 ────────────────────────────────────────────────────
 async function batchDelete() {
-  if (!checked.value.length) return
+  if (!queueNodeId.value || !checked.value.length) return
   if (!window.confirm('确定删除所选任务吗？\n（运行中的任务将被强制终止）')) return
   try {
     const data = await deleteTasks({
-      node_id: selectedNodeId.value,
+      node_id: queueNodeId.value,
       task_ids: checked.value,
     })
     if (data && data.denied?.length) {
@@ -400,7 +416,7 @@ async function confirmRerun() {
     const params = timeoutParams(rerun.timeoutSeconds)
     const data = await postCommand({
       ...params,
-      node_id: rerun.task.node_id || selectedNodeId.value,
+      node_id: rerun.task.node_id || queueNodeId.value,
       command: rerun.command.trim(),
       cpu: rerun.cpu,
       memory: rerun.memory,
@@ -422,24 +438,17 @@ const logTask = ref(null)
 const logNodeId = ref('')
 function viewTaskLog(task) {
   logTask.value = { ...task }
-  logNodeId.value = task.node_id || selectedNodeId.value || ''
-}
-
-// ── 节点管理入口 ────────────────────────────────────────────
-function manageNodes() {
-  if (user.value?.role === 'admin') window.location.href = '/admin/nodes'
-  else toast('仅管理员可管理节点', 'error')
+  logNodeId.value = task.node_id || queueNodeId.value || ''
 }
 
 // ── 轮询 ────────────────────────────────────────────────────
-// 后台轮询用节点状态缓存（不产生 worker I/O），手动「刷新」才实时查询；
-// 标签页隐藏时自动暂停（setPolling），避免多标签页请求堆积拖垮 master
 let nodesTimer = null
 let queueTimer = null
 onMounted(() => {
-  loadNodes(true)
-  loadSandboxes()
-  loadQueue()
+  // 资源页入口只预选节点并打开表单，刷新页面时不重复打开。
+  const { submit, ...query } = route.query
+  if (submit != null) router.replace({ name: 'tasks', query })
+  loadNodes(true, submit)
   nodesTimer = setPolling(() => loadNodes(false), 60000)
   queueTimer = setPolling(() => loadQueue(), 8000)
 })
@@ -450,11 +459,15 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div>
+  <div class="task-page">
     <div class="page-head">
-      <div>
-        <h1 class="page-title">任务</h1>
-        <div class="page-desc">提交命令或上传 Bash 脚本 · 管理自己的队列 · 查看主队列</div>
+      <h1 class="page-title">任务</h1>
+      <div class="node-tabs">
+        <button v-for="n in nodes" :key="n.node_id" class="btn btn-ghost" :class="{current: queueNodeId === n.node_id}"
+                @click="selectNode(n.node_id)">
+          <span class="status-dot" :class="n.status" /> {{ n.name }}
+          <span class="small">{{ n.status === 'online' ? n.idle_devices + '/' + n.total_devices + ' 空闲' : '离线' }}</span>
+        </button>
       </div>
       <div class="page-actions">
         <button class="btn btn-primary" @click="openSubmit">
@@ -462,29 +475,8 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </div>
-
-    <div class="tasks-layout" :class="{ 'with-log': !!logTask }">
-      <!-- 左栏：节点 -->
-      <div class="card">
-        <div class="card-body">
-          <NodeList
-            :nodes="nodes"
-            :selected-id="selectedNodeId"
-            :busy="nodesBusy"
-            :device-ids="deviceIds"
-            :sandboxes="sandboxes"
-            :my-username="user?.username"
-            :is-admin="user?.role === 'admin'"
-            @select="selectNode"
-            @refresh="() => loadNodes(true)"
-            @manage="manageNodes"
-            @update:device-ids="v => deviceIds = v"
-            @release="releaseSandbox"
-          />
-        </div>
-      </div>
-
-      <!-- 中栏：队列占满可用高度 -->
+    <div class="tasks-layout" ref="split" :class="{ 'with-log': !!logTask }"
+         :style="{ '--ratio': queueWidth + '%' }">
       <div class="col-mid">
         <!-- 队列 -->
         <div class="card queue-card">
@@ -493,25 +485,27 @@ onBeforeUnmount(() => {
               <button class="tab" :class="{ active: queueMode === 'mine' }"
                       @click="queueMode = 'mine'">
                 我的队列
-                <span v-if="!selectedNodeId" class="count">全部节点</span>
               </button>
               <button class="tab" :class="{ active: queueMode === 'all' }"
                       @click="queueMode = 'all'">
                 全部队列
-                <span v-if="selectedNode" class="count">{{ selectedNode.name }}</span>
               </button>
             </div>
             <span class="grow" />
-            <span v-if="queueMode === 'all' && !selectedNodeId" class="card-sub">
-              请选择节点
-            </span>
             <button class="btn btn-ghost btn-icon" title="刷新队列"
                     :class="{ spin: queueLoading }" @click="loadQueue(true)">
               <Icon name="refresh" :size="14" />
             </button>
           </div>
 
-          <div v-if="checked.length && !(queueMode === 'mine' && !selectedNodeId)" class="row"
+          <div class="filters">
+            <div class="tabs"><button v-for="(label, key) in filters" :key="key" class="tab"
+              :class="{ active: filter === key }" @click="filter = key">{{ label }}
+              <span class="count">{{ key === 'all' ? queue.length : queue.filter(t => t.status === key).length }}</span>
+            </button></div>
+            <input class="input" v-model="query" type="search" placeholder="搜索任务、用户或命令" aria-label="搜索任务">
+          </div>
+          <div v-if="checked.length" class="row"
                style="padding:8px 14px;border-bottom:1px solid var(--border);background:var(--surface-2)">
             <span class="small">已选 {{ checked.length }} 项</span>
             <span class="grow" />
@@ -522,26 +516,27 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="card-body flush">
-            <QueueList
-              :tasks="queue"
+            <div v-if="!queueNodeId" class="empty-state">{{ nodesBusy ? '正在加载节点…' : '暂无节点' }}</div>
+            <QueueList v-else
+              :tasks="filtered"
+              :active="logTask"
               :my-username="user?.username"
               :checked="checked"
               :marked="[...marked]"
-              :show-node="showNodeCol"
               @select-task="viewTaskLog"
               @toggle-check="toggleCheck"
               @toggle-mark="toggleMark"
               @rerun="openRerun"
             />
-            <div v-if="queueMode === 'all' && !selectedNodeId" class="empty-state">
-              <div class="icon">🖥</div>
-              <p>选择节点查看该节点的主队列</p>
-            </div>
           </div>
         </div>
       </div>
 
-      <!-- 右栏：日志 -->
+      <div v-if="logTask" class="divider" role="separator" tabindex="0" aria-label="调整队列与日志占比"
+           :aria-valuenow="Math.round(queueWidth)" :aria-valuemin="28" :aria-valuemax="70"
+           aria-orientation="vertical"
+           @pointerdown.prevent="$event.currentTarget.setPointerCapture($event.pointerId)"
+           @pointermove="drag" @lostpointercapture="rememberWidth" @keydown="resizeKey" />
       <div v-if="logTask" class="col-log">
         <TaskLog
           :task="logTask"
@@ -551,7 +546,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <Drawer v-model="submitOpen" title="新建任务" :busy="submitBusy">
+    <Drawer v-model="submitOpen" title="新建任务" centered :busy="submitBusy">
       <template #description>
         <p class="field-hint drawer-description">关闭后保留本页输入，提交成功后自动收起。</p>
       </template>
@@ -568,11 +563,16 @@ onBeforeUnmount(() => {
               </option>
             </select>
           </label>
-          <div class="submit-selection">
-            <span v-if="deviceIds.length" class="selected-devices">已指定卡 {{ deviceIds.join('、') }}</span>
-            <span v-else class="field-hint">未指定卡号时按卡数自动分配</span>
-            <button class="btn btn-ghost btn-sm" @click="submitOpen = false">调整选卡</button>
+          <div v-if="nodeOnline" class="submit-selection">
+            <div class="tabs" role="group" aria-label="设备分配方式">
+              <button type="button" class="tab" :class="{ active: !manualCards }"
+                      :aria-pressed="!manualCards" @click="setManualCards(false)">自动分配</button>
+              <button type="button" class="tab" :class="{ active: manualCards }"
+                      :aria-pressed="manualCards" @click="setManualCards(true)">指定卡号</button>
+            </div>
+            <span class="field-hint">{{ selectedNode.idle_devices }} / {{ selectedNode.total_devices }} 卡空闲</span>
           </div>
+          <DevicePicker v-if="nodeOnline && manualCards" :node="selectedNode" v-model:device-ids="deviceIds" />
         </div>
         <div class="tabs mb-8">
           <button class="tab" :class="{ active: submitMode === 'command' }"
@@ -603,9 +603,9 @@ onBeforeUnmount(() => {
           </div>
           <div class="field" style="flex:1">
             <label class="field-label">设备 <span class="field-hint">卡数</span></label>
-            <span v-if="deviceIds.length" class="selected-devices">已指定卡 {{ deviceIds.join('、') }}</span>
+            <span v-if="manualCards" class="selected-devices">{{ deviceIds.length ? '已指定卡 ' + deviceIds.join('、') : '尚未选卡' }}</span>
             <Stepper v-else v-model="form.deviceNum" :min="0" :max="selectedNode?.total_devices ?? 16" />
-            <span class="field-hint">在节点的卡明细中勾选具体卡号</span>
+            <span v-if="!manualCards" class="field-hint">按卡数分配，0 为纯 CPU</span>
           </div>
         </div>
 
@@ -683,24 +683,24 @@ onBeforeUnmount(() => {
           <button class="btn" :disabled="submitBusy" @click="submitOpen = false">收起</button>
           <span class="grow" />
           <button v-if="submitMode === 'command'" class="btn btn-primary"
-                  :disabled="!nodeOnline || submitting || submittingBatch"
+                  :disabled="!canSubmit"
                   @click="submitCommand">
             <Icon name="play" :size="14" />
             {{ submitting ? '提交中…' : '提交命令' }}
           </button>
           <button v-else class="btn btn-primary"
-                  :disabled="!nodeOnline || !scriptFile || submitting || submittingBatch"
+                  :disabled="!canSubmit || !scriptFile"
                   @click="submitUpload">
             <Icon name="play" :size="14" />
             {{ submitting ? '提交中…' : '提交脚本' }}
           </button>
           <button v-if="submitMode === 'command'" class="btn"
-                  :disabled="!nodeOnline || submitting || submittingBatch
-                             || commandLines.length < 2"
+                  :disabled="!canSubmit || commandLines.length < 2"
                   @click="submitBatch">
             批量执行（{{ commandLines.length }} 个任务）
           </button>
           <span v-if="!nodeOnline" class="text-3 small">手动选择在线节点后可提交</span>
+          <span v-else-if="cardError" class="text-3 small">{{ cardError }}</span>
           <span v-else-if="submitMode === 'script' && !scriptFile" class="text-3 small">
             请选择脚本文件
           </span>
@@ -751,24 +751,28 @@ onBeforeUnmount(() => {
 .submit-selection { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .submit-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .submit-actions > .small { flex-basis: 100%; text-align: right; }
-.tasks-layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; align-items: stretch; height: calc(100vh - 140px); min-height: 480px; }
-.tasks-layout.with-log { grid-template-columns: 300px minmax(0, 1fr) 420px; }
-.tasks-layout > .card, .col-mid, .col-log { min-width: 0; min-height: 0; }
-.tasks-layout > .card, .queue-card { display: flex; flex-direction: column; height: 100%; }
-.tasks-layout > .card > .card-body, .queue-card > .card-body.flush { flex: 1; min-height: 0; overflow-y: auto; }
-.col-mid { height: 100%; }
-.queue-card > .card-head { flex-wrap: wrap; gap: 8px; }
-.col-log { height: 100%; }
-@media (max-width: 1500px) {
-  .tasks-layout.with-log { grid-template-columns: 280px minmax(0, 1fr); height: auto; }
-  .with-log > .card, .with-log .col-mid { height: max(480px, calc(100vh - 140px)); }
-  .with-log .col-log { grid-column: 1 / -1; height: 600px; }
-}
-@media (max-width: 1280px) { .tasks-layout { grid-template-columns: 280px minmax(0, 1fr); } }
-@media (max-width: 1000px) {
-  .tasks-layout, .tasks-layout.with-log { grid-template-columns: minmax(0, 1fr); height: auto; min-height: 0; }
-  .tasks-layout > .card, .with-log > .card { height: auto; max-height: 340px; }
-  .col-mid, .with-log .col-mid { height: 65vh; min-height: 400px; }
-  .col-log, .with-log .col-log { grid-column: 1; height: 60vh; }
+ :global(.main:has(.task-page)) { max-width:none; padding-bottom:18px; min-width:0; }
+.task-page{display:flex;flex-direction:column;height:calc(100dvh - 44px);min-height:480px}
+.node-tabs{display:flex;min-width:0;gap:4px;overflow:auto}
+.node-tabs button{flex:none}
+.current{color:var(--accent);background:var(--accent-soft)}
+.page-actions{flex:none}
+.tasks-layout{display:flex;min-height:0;flex:1}
+.col-mid,.col-log{min-width:0;min-height:0;flex:1}
+.with-log .col-mid{flex:0 0 var(--ratio)}
+.divider{flex:0 0 16px;display:grid;place-items:center;cursor:col-resize;touch-action:none}
+.divider::before{content:'';width:4px;height:32px;background:var(--border-strong);border-radius:4px}
+.divider:hover::before,.divider:focus::before{background:var(--accent)}
+.queue-card{height:100%;display:flex;flex-direction:column}
+.queue-card .card-head,.filters{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.filters{justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--border)}
+.filters .tabs{min-width:0;overflow:auto}
+.filters .tab{padding:5px 8px;white-space:nowrap}
+.filters .input{width:200px;min-width:115px;max-width:100%;flex:1;max-inline-size:270px;padding:6px 10px;font-size:12px}
+.queue-card .card-body{flex:1;min-height:0;overflow:auto;container-type:inline-size}
+@media(max-width:1000px){
+ .task-page{height:auto}.page-head{flex-wrap:wrap}.node-tabs{flex:1 0 100%}.page-actions{flex-wrap:wrap;max-width:100%}
+ .tasks-layout{flex-direction:column;gap:12px}.divider{display:none}
+ .tasks-layout .col-mid{flex:0 0 60dvh}.col-log{flex:none;height:65dvh}
 }
 </style>

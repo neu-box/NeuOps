@@ -1,4 +1,8 @@
+import hmac
+import json
 import logging
+import os
+from pathlib import Path
 import threading
 import time
 import uuid
@@ -44,6 +48,7 @@ class Nodes:
         self.dev_status = {}     # {minor: 1/0}, 1=忙碌 0=空闲
         # Worker /status 的可选附加字段：每卡显存/利用率/用户/预留。
         # 旧 Worker 不返回时为 None，前端按"无明细"降级。
+        self.settings = {}
         self.device_telemetry = None
         self.active_sandboxes = 0
         self.last_heartbeat = 0.0        # timestamp
@@ -59,6 +64,11 @@ class Nodes:
         self.total_devices = data.get('total_devices', self.total_devices)
         self.idle_devices = data.get('idle_devices', self.idle_devices)
         self.dev_status = data.get('dev_status', self.dev_status)
+        self.settings = {
+            "policy": (data.get("scheduler") or {}).get("policy"),
+            "idle": (data.get("maintenance") or {}).get("idle_watchdog"),
+            "protection": data.get("protection"),
+        }
         telemetry = data.get('device_telemetry')
         self.device_telemetry = telemetry if isinstance(telemetry, dict) else None
         self.active_sandboxes = data.get('active_sandboxes', self.active_sandboxes)
@@ -227,6 +237,7 @@ class Nodes_Pool:
                 'idle_devices': node.idle_devices,
                 'dev_status': node.dev_status,
                 'device_telemetry': node.device_telemetry,
+                'settings': node.settings,
                 'active_sandboxes': node.active_sandboxes,
             })
         return result
@@ -340,6 +351,42 @@ class Nodes_Pool:
         self._query_nodes_status(nodes)
 
     # ── 通用转发 ────────────────────────────────────────────────
+
+    def runtime_request(self, node: Nodes, method: str, body: dict | None):
+        """Sign only a fixed management path for a preconfigured worker."""
+        endpoint = f"{node.ip}:{node.port}"
+        try:
+            keys = json.loads(Path(os.environ["NEU_BOX_ADMIN_KEYS_FILE"]).read_text())
+            secret = keys[endpoint]
+            if not isinstance(secret, str) or len(secret.strip().encode()) < 32:
+                raise ValueError
+        except (KeyError, TypeError, ValueError, OSError):
+            return {"error": "未配置该节点的管理密钥"}, 503
+
+        path = "/admin/config/reset" if method == "POST" else "/admin/config"
+        timestamp = str(int(time.time()))
+        raw = b"" if body is None else json.dumps(body, separators=(",", ":")).encode()
+        message = f"{method}\n{path}\n{timestamp}\n".encode() + raw
+        signature = hmac.digest(secret.strip().encode(), message, "sha256").hex()
+        try:
+            response = self._request(
+                method, f"http://{endpoint}{path}", data=raw, timeout=(3, 30),
+                allow_redirects=False,
+                headers={"Content-Type": "application/json", "X-NeuBox-Time": timestamp,
+                         "X-NeuBox-Signature": signature},
+            )
+            if response.status_code == 404:
+                return {"error": "该 Worker 不支持在线配置"}, 502
+            if response.status_code not in (200, 400, 403, 409, 503):
+                return {"error": "节点管理请求失败"}, 502
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError
+            if response.ok:
+                node.settings = {key: payload.get(key) for key in ("policy", "idle", "protection")}
+            return payload, response.status_code
+        except (requests.RequestException, ValueError):
+            return {"error": "无法读取节点配置，请刷新确认"}, 502
 
     def forward_to_node(self, node_id: str, endpoint: str,
                         req: dict, timeout: int = 30,

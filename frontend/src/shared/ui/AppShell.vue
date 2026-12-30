@@ -19,6 +19,7 @@ const nav = computed(() => {
   const items = [
     { name: 'dashboard', label: '概览', icon: 'grid' },
     { name: 'tasks', label: '任务', icon: 'terminal' },
+    { name: 'resources', label: '资源状态', icon: 'activity' },
     { name: 'reimbursements', label: '报账', icon: 'receipt' },
     { name: 'discussions', label: '讨论区', icon: 'inbox' },
   ]
@@ -43,7 +44,7 @@ function isActive(name) {
 </script>
 
 <template>
-  <div class="shell" :class="{ 'compact-shell': isActive('discussions') || isActive('sub2api') || isActive('admin-sub2api') }">
+  <div class="shell" :class="{ 'compact-shell': ['tasks', 'resources', 'discussions', 'sub2api', 'admin-sub2api'].some(isActive) }">
     <aside class="sidebar" :class="{ expanded: mobileMenu }">
       <button class="mobile-nav btn btn-ghost" :aria-expanded="mobileMenu"
               @click="mobileMenu = !mobileMenu">

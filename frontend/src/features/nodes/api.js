@@ -10,3 +10,8 @@ export const listSandboxes = nodeId => api.get(
   `/nodes/${encodeURIComponent(nodeId)}/sandboxes`)
 export const queryNodeStatus = nodeId => api.get(
   `/nodes/${encodeURIComponent(nodeId)}/status`)
+
+const runtimePath = id => `/nodes/${encodeURIComponent(id)}/runtime`
+export const getRuntime = id => api.get(runtimePath(id))
+export const updateRuntime = (id, patch) => api.patch(runtimePath(id), patch)
+export const resetRuntime = (id, revision) => api.post(runtimePath(id) + '/reset', { revision })

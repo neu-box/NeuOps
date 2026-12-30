@@ -37,6 +37,7 @@ _SCRIPT_PUBLIC_TASK_FIELDS = (
     "device_ids", "created_at", "started_at", "finished_at", "queued_at",
     "timeout_seconds", "effective_timeout_seconds", "duration_seconds",
     "idle_watchdog", "kind", "mode", "queue_name", "result",
+    "preemptible", "preempting", "preempt_count",
 )
 _SCRIPT_PUBLIC_RESULT_FIELDS = (
     "returncode", "timed_out", "duration_seconds", "elapsed_seconds",

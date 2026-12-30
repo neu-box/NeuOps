@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { auth, fetchMe } from './shared/store'
 import LoginView from './features/auth/pages/LoginView.vue'
 import DashboardView from './features/dashboard/pages/DashboardView.vue'
+import ResourcesView from './features/nodes/pages/ResourcesView.vue'
 import TasksView from './features/tasks/pages/TasksView.vue'
 import TaskLogView from './features/tasks/pages/TaskLogView.vue'
 import ReimbursementsView from './features/reimbursements/pages/ReimbursementsView.vue'
@@ -20,6 +21,7 @@ const router = createRouter({
     { path: '/login', name: 'login', component: LoginView, meta: { public: true } },
     { path: '/', name: 'dashboard', component: DashboardView },
     { path: '/tasks', name: 'tasks', component: TasksView },
+    { path: '/resources', name: 'resources', component: ResourcesView },
     { path: '/tasks/:nodeId/:taskId/log', name: 'task-log', component: TaskLogView },
     { path: '/reimbursements', name: 'reimbursements', component: ReimbursementsView },
     { path: '/reimbursements/new', name: 'reimbursement-new', component: ReimbursementDetailView },
@@ -60,7 +62,7 @@ router.beforeEach(async (to) => {
 
 router.afterEach((to) => {
   const titles = {
-    dashboard: '概览', tasks: '任务', 'task-log': '任务日志',
+    dashboard: '概览', tasks: '任务', resources: '资源状态', 'task-log': '任务日志',
     reimbursements: '报账', 'reimbursement-new': '新建报账',
     discussions: '讨论区', 'discussion-detail': '讨论详情',
     'reimbursement-detail': '报账详情', settings: '设置', sub2api: '共享LLM账号池',

@@ -5,6 +5,8 @@ import { parse, compileScript, compileTemplate } from '@vue/compiler-sfc'
 import * as Vue from 'vue'
 import { renderToString } from '@vue/server-renderer'
 import * as format from '../src/shared/format.js'
+import * as devices from '../src/features/nodes/devices.js'
+import * as settings from '../src/features/nodes/settings.js'
 import * as timing from '../src/features/tasks/timing.js'
 import { timeoutParams, MAX_TIMEOUT_SECONDS } from '../src/features/tasks/timeout.js'
 
@@ -31,6 +33,10 @@ function component(path, api = {}, withTemplate = false) {
   const dependencies = Object.entries(script.imports).map(([name, binding]) => {
     let value
     if (binding.source === 'vue') value = Vue[binding.imported]
+    else if (binding.source === 'vue-router') value = () => binding.imported === 'useRoute'
+      ? { query: api.query || {} } : { replace: api.replace }
+    else if (binding.source.endsWith('/devices')) value = devices[binding.imported]
+    else if (binding.source.endsWith('/settings')) value = settings[binding.imported]
     else if (binding.source === '../../../shared/format') value = format[binding.imported]
     else if (binding.source === '../timing') value = timing[binding.imported]
     else if (binding.source === '../../../shared/store') value = store[binding.imported]
@@ -40,7 +46,7 @@ function component(path, api = {}, withTemplate = false) {
     }
     else if (binding.source === '../../../shared/ui/Drawer.vue') value = component('../src/shared/ui/Drawer.vue', api, true)
     else if (binding.source === '../timeout') value = timeoutParams
-    else if (binding.source === '../api' || binding.source === '../../nodes/api') value = api[binding.imported]
+    else if (binding.source.endsWith('/api')) value = api[binding.imported]
     else value = noComponent
     return [name, value]
   })
@@ -112,30 +118,79 @@ try {
   const pageHTML = await renderToString(Vue.createSSRApp(component('../src/features/tasks/pages/TasksView.vue', {}, true)))
   assert.ok(pageHTML.includes('新建任务'))
   assert.ok(pageHTML.includes('queue-card'))
+  assert.ok(!pageHTML.includes('全部节点'))
+  assert.doesNotMatch(pageHTML, /切换上下|切换左右|切换队列与日志布局/)
+  const queueHTML = await renderToString(Vue.createSSRApp(
+    component('../src/features/tasks/components/QueueList.vue', {}, true),
+    { tasks: [{ task_id: 'q1', user_id: 'alice', command: 'python train.py', status: 'queued', position: 1 }] },
+  ))
+  assert.match(queueHTML, />用户<.*>排位<.*>任务</s)
+  assert.match(queueHTML, />alice<.*>1<.*>train\.py</s)
   assert.ok(!pageHTML.includes('核心数'), 'submission parameters are absent from the main page when the drawer is closed')
 
-  // The same card id on another node replaces, rather than merges, selection.
-  const props = Vue.reactive({ nodes, selectedId: 'a', deviceIds: [2] })
-  props.onSelect = id => { props.selectedId = id; props.deviceIds = [] }
+  assert.doesNotMatch(pageHTML, /资源 \/ 选卡|节点资源与选卡/)
+  const pickerPath = '../src/features/tasks/components/DevicePicker.vue'
+  const props = Vue.reactive({ node: nodes[1], deviceIds: [] })
   props['onUpdate:deviceIds'] = ids => { props.deviceIds = ids }
-  const view = mount('../src/features/nodes/components/NodeList.vue', props)
-  view.state().toggleDevice(nodes[1], 0)
-  assert.equal(props.selectedId, 'b')
-  assert.deepEqual(props.deviceIds, [0])
+  const picker = mount(pickerPath, props)
+  const cards = picker.state().cards
+  picker.state().toggleDevice(cards[1])
+  assert.deepEqual(props.deviceIds, [1], 'busy cards may be queued')
   await flush()
-  view.state().toggleDevice(nodes[1], 1)
+  picker.state().toggleDevice(cards[0])
   assert.deepEqual(props.deviceIds, [0, 1])
-  assert.equal(view.state().canSelectDevice(nodes[1], nodes[1].device_telemetry.devices[1]), true, 'busy cards may be queued')
-  assert.equal(view.state().canSelectDevice(nodes[1], nodes[1].device_telemetry.devices[2]), false, 'ambiguous identity cannot be selected')
-  assert.equal(view.state().canSelectDevice({ ...nodes[0], status: 'offline' }, { minor: 0 }), false)
-  assert.deepEqual(view.state().nodeDevices(nodes[0]).map(card => card.minor), [0, 1, 2], 'legacy dev_status still supplies checkboxes')
+  await flush()
+  picker.state().toggleDevice(cards[2])
+  assert.deepEqual(props.deviceIds, [0, 1], 'ambiguous identity cannot be selected')
+  picker.state().toggleDevice(cards[0])
+  assert.deepEqual(props.deviceIds, [1])
+  assert.equal(devices.canSelectDevice({ ...nodes[0], status: 'offline' }, cards[0]), false)
+  picker.unmount()
+  const pickerHTML = await renderToString(Vue.createSSRApp(component(pickerPath, {}, true), props))
+  assert.match(pickerHTML, /NUMA 1.*保护池.*拓扑未知.*占用中.*不可指定/s)
+  assert.equal((pickerHTML.match(/aria-pressed="true"/g) || []).length, 1)
+  const legacyHTML = await renderToString(Vue.createSSRApp(component(pickerPath, {}, true), { node: nodes[0], deviceIds: [] }))
+  assert.equal((legacyHTML.match(/aria-pressed=/g) || []).length, 3)
+
+  const nodePath = '../src/features/nodes/components/NodeList.vue'
+  const nodeHTML = await renderToString(Vue.createSSRApp(component(nodePath, {}, true), { nodes }))
+  assert.equal((nodeHTML.match(/在此提交任务/g) || []).length, 2)
+  assert.match(nodeHTML, /NUMA 1.*保护池.*卡号映射待确认/s)
+  assert.doesNotMatch(nodeHTML, /type="checkbox"|指定卡号|选卡/)
+  const released = []
+  const listProps = Vue.reactive({ nodes, selectedId: 'b', myUsername: 'alice', isAdmin: false, onRelease: e => released.push(e) })
+  const view = mount(nodePath, listProps)
+  view.state().askRelease({ owner: 'bob', name: 'other' })
+  view.state().askRelease({ owner: 'alice', name: 'own' })
+  assert.deepEqual(released, [{ nodeId: 'b', name: 'own' }])
+  listProps.isAdmin = true
+  await flush()
+  view.state().askRelease({ owner: 'bob', name: 'other' })
+  assert.deepEqual(released[1], { nodeId: 'b', name: 'other' })
   view.unmount()
 
-  const nodeHTML = await renderToString(Vue.createSSRApp(component('../src/features/nodes/components/NodeList.vue', {}, true), { nodes, selectedId: 'b', deviceIds: [0] }))
-  assert.equal((nodeHTML.match(/class="device-dropdown"/g) || []).length, 2)
-  assert.equal((nodeHTML.match(/type="checkbox"/g) || []).length, 6)
-  assert.ok(nodeHTML.includes('NUMA 1'))
-  assert.ok(!nodeHTML.includes('class="device-picker"'))
+  const refreshes = []
+  let oldSandboxes
+  const monitor = mount('../src/features/nodes/pages/ResourcesView.vue', {}, {
+    getAllNodes: async live => { refreshes.push(live); return { nodes } },
+    listSandboxes: id => id === 'a' ? new Promise(resolve => { oldSandboxes = resolve })
+      : Promise.resolve({ sandboxes: [{ name: 'b1' }] }),
+  })
+  await flush()
+  assert.equal(intervals.size, 1)
+  const poll = [...intervals][0]
+  await poll()
+  monitor.state().autoRefresh = false
+  await poll()
+  await monitor.state().refresh(true)
+  assert.deepEqual(refreshes, [true, false, true])
+  const old = monitor.state().toggleSandboxes('a')
+  await monitor.state().toggleSandboxes('b')
+  oldSandboxes({ sandboxes: [{ name: 'a1' }] })
+  await old
+  assert.equal(monitor.state().sandboxes[0].name, 'b1')
+  monitor.unmount()
+  assert.equal(intervals.size, 0)
   const timeoutHTML = await renderToString(Vue.createSSRApp(component('../src/features/tasks/components/TaskTimeoutField.vue', {}, true), { modelValue: '' }))
   assert.ok(timeoutHTML.includes('危险参数'))
   assert.ok(timeoutHTML.includes('强制结束任务'))
@@ -181,17 +236,54 @@ try {
   const uploaded = []
   const rejectedCommands = new Set()
   let afterSubmit = null
-  let queueHandler = async () => ({ queue: [], groups: [] })
+  const queueRequests = []
+  let availableNodes = nodes
+  let queueHandler = async id => ({ queue: [{ task_id: id + '-task' }] })
   const api = {
-    getAllNodes: async () => ({ nodes }), listSandboxes: async () => ({ sandboxes: [] }),
-    listMainQueue: async () => ({ queue: [] }), listMyQueue: async nodeId => queueHandler(nodeId),
+    getAllNodes: async () => ({ nodes: availableNodes }), listSandboxes: async () => ({ sandboxes: [] }),
+    listMainQueue: async id => { queueRequests.push(['all', id]); return { queue: [] } },
+    listMyQueue: async id => { queueRequests.push(['mine', id]); return queueHandler(id) },
     submitCommand: async body => { if (rejectedCommands.has(body.command)) throw new Error('submit failed'); submitted.push(structuredClone(body)); afterSubmit?.(); return { position: 1 } },
     submitScript: async data => { uploaded.push(JSON.parse(data.get('params'))); return { position: 1, script_name: 'setup.sh' } },
     deleteTasks: async () => ({}),
   }
-  const tasks = mount('../src/features/tasks/pages/TasksView.vue', {}, api)
+  const tasksPath = '../src/features/tasks/pages/TasksView.vue'
+  for (const id of ['b', 'removed', 'offline']) {
+    const replacements = []
+    const linked = mount(tasksPath, {}, {
+      ...api, query: { submit: id }, replace: to => replacements.push(to),
+      getAllNodes: async () => ({ nodes: [...nodes, { node_id: 'offline', status: 'offline' }] }),
+    })
+    await flush()
+    assert.deepEqual(replacements, [{ name: 'tasks', query: {} }])
+    assert.equal(linked.state().submitOpen, id === 'b')
+    assert.equal(linked.state().selectedNodeId, id === 'b' ? id : null)
+    assert.deepEqual(queueRequests.splice(0), [['mine', id === 'b' ? id : 'a']])
+    assert.equal(submitted.length, 0, 'resource link never submits a command')
+    linked.unmount()
+  }
+  const tasks = mount(tasksPath, {}, api)
   await flush()
   const state = tasks.state()
+  assert.deepEqual(queueRequests, [['mine', 'a']], 'load only the first node on entry')
+  assert.equal(state.queue[0].node_id, 'a')
+  state.queueMode = 'all'
+  await flush()
+  assert.deepEqual(queueRequests.at(-1), ['all', 'a'])
+  state.queueMode = 'mine'
+  await flush()
+  assert.equal(state.queueWidth, 42)
+  state.resizeKey({ key: 'ArrowDown' })
+  assert.equal(state.queueWidth, 42)
+  state.resizeKey({ key: 'ArrowRight', preventDefault() {} })
+  assert.equal(state.queueWidth, 44)
+  state.queue = [{task_id:"a",status:"running"}, {task_id:"b",status:"queued",command:"Train"}]
+  state.filter = "queued"
+  state.query = "train"
+  assert.deepEqual(state.filtered.map(t => t.task_id), ["b"])
+  state.filter = "all"
+  state.query = ""
+  state.queue = []
   assert.equal(state.submitOpen, false)
   state.openSubmit()
   assert.equal(state.selectedNodeId, null)
@@ -199,7 +291,27 @@ try {
   await state.submitCommand()
   assert.equal(submitted.length, 0, 'a node must be explicitly selected')
   assert.equal(state.submitOpen, true, 'validation failure keeps the drawer open')
+  state.selectNode('b')
+  assert.equal(state.manualCards, false)
+  state.form.deviceNum = 0
+  assert.equal(state.buildResourceParams().device_num, 0, 'CPU only')
+  state.form.deviceNum = 2
+  state.setManualCards(true)
+  await state.submitCommand()
+  assert.equal(submitted.length, 0, 'empty manual selection cannot fall back to auto allocation')
+  state.deviceIds = [2]
+  assert.throws(() => state.buildResourceParams(), /不可指定/)
+  state.deviceIds = [1]
+  state.setManualCards(false)
+  assert.deepEqual(state.deviceIds, [])
+  assert.equal(state.buildResourceParams().device_num, 2)
+  assert.equal(state.buildResourceParams().device_ids, undefined)
+  state.setManualCards(true)
+  state.deviceIds = [1]
   state.selectNode('a')
+  assert.deepEqual(state.deviceIds, [], 'different nodes never share card selection')
+  assert.equal(state.manualCards, false)
+  state.setManualCards(true)
   state.deviceIds = [0]
   state.submitOpen = false
   state.openSubmit()
@@ -288,6 +400,20 @@ try {
   await flush()
   assert.equal(state.queue[0].task_id, 'b-task')
   assert.equal(state.queue[0].node_id, 'b')
+  await state.loadNodes()
+  assert.equal(state.queueNodeId, 'b', 'polling keeps the chosen node')
+  availableNodes = [nodes[0]]
+  queueHandler = async id => ({ queue: [{ task_id: id + '-task' }] })
+  await state.loadNodes()
+  await flush()
+  assert.equal(state.queue[0].node_id, 'a', 'fall back to the first remaining node')
+  availableNodes = []
+  const requestCount = queueRequests.length
+  await state.loadNodes()
+  await flush()
+  await state.loadQueue()
+  assert.deepEqual(state.queue, [])
+  assert.equal(queueRequests.length, requestCount, 'never query an aggregate queue')
   tasks.unmount()
   assert.equal(intervals.size, 0)
   console.log('Task controls: per-node cards, legacy metrics, timeout, batch snapshot, script and rerun checks passed')
